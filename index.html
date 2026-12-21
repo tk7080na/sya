@@ -490,6 +490,27 @@
             <div id="board-container-pc" class="board-container my-auto">
                 <div id="pc-game-board" class="board"></div>
 
+                <!-- オンライン対戦時：相手の盤面を完全に隠す専用オーバーレイ -->
+                <div id="online-opponent-cover" class="hidden absolute inset-2 bg-emerald-950/95 border-2 border-sky-400/70 rounded-2xl flex flex-col items-center justify-center p-6 text-center z-[120000] shadow-2xl">
+                    <div class="text-5xl mb-3">🕵️</div>
+                    <div class="text-xl font-black text-sky-300 mb-1">相手の盤面はシークレット！</div>
+                    <p class="text-xs text-emerald-200 mb-5">オンライン対戦では相手の手牌は見えへんルールやで。<br>戦況データを見ながら先に全消しを目指そう！</p>
+                    <div class="w-full max-w-xs bg-black/50 border border-sky-500/40 rounded-xl p-4 space-y-3">
+                        <div class="flex justify-between items-center text-sm">
+                            <span class="text-emerald-200 font-bold">相手の残り牌</span>
+                            <span class="text-2xl font-black text-white"><span id="opp-cover-remain">136</span> <span class="text-xs text-emerald-300">枚</span></span>
+                        </div>
+                        <div class="flex justify-between items-center text-sm">
+                            <span class="text-emerald-200 font-bold">相手のスコア</span>
+                            <span class="text-xl font-black text-sky-300"><span id="opp-cover-score">0</span> <span class="text-xs">Pt</span></span>
+                        </div>
+                        <div class="w-full h-3 bg-slate-800 rounded-full overflow-hidden border border-slate-600">
+                            <div id="opp-cover-bar" class="h-full bg-gradient-to-r from-sky-500 to-cyan-400 transition-all duration-300" style="width: 0%;"></div>
+                        </div>
+                        <div id="opp-cover-status" class="text-[11px] font-bold text-amber-300">対戦相手を待っています...</div>
+                    </div>
+                </div>
+
                 <!-- 2P 手づまり通知 -->
                 <div id="pc-stalemate-overlay" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-rose-950/95 border-2 border-rose-400 text-white px-4 py-2 rounded-xl text-center shadow-xl z-[150000] pointer-events-none">
                     <div id="stalemate-title-p2" class="text-rose-300 font-black text-sm">🚨 2P 手づまり発生！</div>
@@ -1164,7 +1185,9 @@
 
         function updateCounts() {
             const p1Rem = playerTiles.filter(t => !t.removed).length;
-            const p2Rem = pcTiles.filter(t => !t.removed).length;
+            const p2Rem = (p2Mode === 'online' && window._onlineOppRemain !== undefined)
+                ? window._onlineOppRemain
+                : pcTiles.filter(t => !t.removed).length;
             const p1Cleared = 136 - p1Rem;
             const p2Cleared = 136 - p2Rem;
 
@@ -1175,8 +1198,15 @@
             document.getElementById('score').textContent = score;
             document.getElementById('pc-score').textContent = pcScore;
 
+            const oppRemEl = document.getElementById('opp-cover-remain');
+            const oppScoreEl = document.getElementById('opp-cover-score');
+            const oppBarEl = document.getElementById('opp-cover-bar');
+            if (oppRemEl) oppRemEl.textContent = p2Rem;
+            if (oppScoreEl) oppScoreEl.textContent = pcScore;
+            if (oppBarEl) oppBarEl.style.width = `${Math.round((p2Cleared / 136) * 100)}%`;
+
             const p1Pairs = findAvailablePairs(playerTiles).length;
-            const p2Pairs = findAvailablePairs(pcTiles).length;
+            const p2Pairs = (p2Mode === 'online') ? '??' : findAvailablePairs(pcTiles).length;
             document.getElementById('p1-pairs-count').textContent = p1Pairs;
             document.getElementById('p2-pairs-count').textContent = p2Pairs;
 
@@ -2006,6 +2036,7 @@
             document.getElementById('pc-blind-alert').classList.add('hidden');
             document.getElementById('virtual-pointer-p1').classList.toggle('hidden', p1Mode !== 'gamepad');
             document.getElementById('virtual-pointer-p2').classList.toggle('hidden', p2Mode !== 'gamepad');
+            document.getElementById('online-opponent-cover').classList.toggle('hidden', p2Mode !== 'online');
             document.getElementById('btn-pause').textContent = "⏸️ ポーズ";
 
             const colEl = document.getElementById('player-field-column');
@@ -2308,6 +2339,277 @@
             carriedOverScore = 0;
             document.getElementById('result-overlay').classList.add('hidden');
             document.getElementById('start-overlay').classList.remove('hidden');
+        });
+
+        // =========================================================
+        // オンライン対戦ルーム作成・参加・同期ロジック
+        // =========================================================
+        window._onlineOppRemain = 136;
+
+        function setOnlineStatus(text, isOk = false) {
+            const el = document.getElementById('online-status');
+            if (el) {
+                el.textContent = text;
+                el.className = isOk ? "text-emerald-300 text-[11px] font-bold" : "text-amber-300 text-[11px]";
+            }
+        }
+
+        function setVcStatus(text) {
+            const el = document.getElementById('vc-status');
+            if (el) el.textContent = text;
+        }
+
+        function buildSeedTiles(shapeIdx) {
+            const pool = [];
+            TILE_TYPES.forEach(type => {
+                for (let i = 0; i < 4; i++) pool.push(JSON.parse(JSON.stringify(type)));
+            });
+            const coords = buildLayoutCoordinates(shapeIdx);
+            let tiles = [];
+            let tries = 0;
+            do {
+                shuffleArray(pool);
+                tiles = coords.map((pos, idx) => ({
+                    id: idx, type: pool[idx], x: pos.x, y: pos.y, z: pos.z,
+                    removed: false, selected: false, hintHighlight: false, pcTarget: false, isBlocked: false
+                }));
+                tries++;
+            } while (!checkBoardHasPairs(tiles) && tries < 200);
+            return tiles;
+        }
+
+        function applyOnlineTilesAndStart(shapeIdx, seedTiles) {
+            currentShapeIndex = shapeIdx;
+            playerTiles = seedTiles.map(t => ({ ...t, removed: false, selected: false, hintHighlight: false, pcTarget: false, isBlocked: false }));
+            pcTiles = seedTiles.map(t => ({ ...t, type: JSON.parse(JSON.stringify(t.type)), removed: false, selected: false, hintHighlight: false, pcTarget: false, isBlocked: false }));
+
+            window._onlineOppRemain = 136;
+            score = 0;
+            pcScore = 0;
+            isGameOver = false;
+            isGamePaused = false;
+            onlineStarted = true;
+
+            document.getElementById('stage-theme-display').textContent = `🗻 ${SHAPE_NAMES[currentShapeIndex % SHAPE_NAMES.length]}`;
+            document.getElementById('pc-board-title').textContent = `【相手】の戦況（盤面非表示）`;
+            document.getElementById('online-opponent-cover').classList.remove('hidden');
+            document.getElementById('opp-cover-status').textContent = "🟢 対戦中！";
+            document.getElementById('start-overlay').classList.add('hidden');
+            document.getElementById('result-overlay').classList.add('hidden');
+
+            setupInitialDOMPool('player');
+            setupInitialDOMPool('pc');
+            forceRefreshContents('player');
+            forceRefreshContents('pc');
+            updateBlockStates('player');
+            renderBoard('player');
+            renderBoard('pc');
+            updateCounts();
+            updateItemButtons();
+            runStartCountdown();
+            setTimeout(resizeBoards, 80);
+            speakOsaka("オンライン対戦スタートや！負けへんで〜！", true);
+        }
+
+        document.getElementById('btn-create-room').addEventListener('click', async () => {
+            initAudio();
+            const roomId = (document.getElementById('room-id-input').value || '').trim();
+            if (!roomId) { setOnlineStatus("合言葉を入力してや！"); return; }
+            setOnlineStatus("部屋を作成中...");
+            const shapeIdx = Math.floor(Math.random() * SHAPE_NAMES.length);
+            const tiles = buildSeedTiles(shapeIdx);
+            window._pendingHostTiles = tiles;
+            window._pendingHostShape = shapeIdx;
+            const ok = await window.OnlineMatch.createRoom(roomId, { shapeIndex: shapeIdx, tiles });
+            if (ok) {
+                setOnlineStatus(`待機中（部屋:${roomId}）`, true);
+                document.getElementById('opp-cover-status').textContent = "相手の入室を待っています...";
+            } else {
+                setOnlineStatus("作成失敗（Firebase設定確認）");
+            }
+        });
+
+        document.getElementById('btn-join-room').addEventListener('click', async () => {
+            initAudio();
+            const roomId = (document.getElementById('room-id-input').value || '').trim();
+            if (!roomId) { setOnlineStatus("合言葉を入力してや！"); return; }
+            setOnlineStatus("入室中...");
+            const res = await window.OnlineMatch.joinRoom(roomId);
+            if (!res.ok) {
+                setOnlineStatus(res.reason || "入室失敗");
+                return;
+            }
+            setOnlineStatus(`接続完了（部屋:${roomId}）`, true);
+            const seedTiles = JSON.parse(res.data.tilesSeed || '[]');
+            applyOnlineTilesAndStart(res.data.shapeIndex || 0, seedTiles);
+        });
+
+        window.onOnlineRoomUpdate = async (data) => {
+            if (!window.OnlineMatch || !window.OnlineMatch.role) return;
+            const role = window.OnlineMatch.role;
+
+            // ホスト側：ゲストが入室したらゲーム開始
+            if (role === 'host' && data.status === 'playing' && !onlineStarted && window._pendingHostTiles) {
+                setOnlineStatus("相手が入室！対戦開始！", true);
+                applyOnlineTilesAndStart(window._pendingHostShape || 0, window._pendingHostTiles);
+            }
+
+            // 相手のスコア・残り枚数を戦況カバーに反映
+            if (role === 'host') {
+                pcScore = data.guestScore ?? pcScore;
+                window._onlineOppRemain = data.guestRemain ?? window._onlineOppRemain;
+                if (data.hostBlindSeq && data.hostBlindSeq !== lastHostBlindSeq) {
+                    lastHostBlindSeq = data.hostBlindSeq;
+                    playerBlindSeconds = 10;
+                    document.getElementById('player-blind-alert').classList.remove('hidden');
+                    document.getElementById('player-blind-sec').textContent = playerBlindSeconds;
+                    renderBoard('player');
+                    speakOsaka("うわっ！相手から目隠し攻撃や！", true);
+                }
+            } else {
+                pcScore = data.hostScore ?? pcScore;
+                window._onlineOppRemain = data.hostRemain ?? window._onlineOppRemain;
+                if (data.guestBlindSeq && data.guestBlindSeq !== lastGuestBlindSeq) {
+                    lastGuestBlindSeq = data.guestBlindSeq;
+                    playerBlindSeconds = 10;
+                    document.getElementById('player-blind-alert').classList.remove('hidden');
+                    document.getElementById('player-blind-sec').textContent = playerBlindSeconds;
+                    renderBoard('player');
+                    speakOsaka("うわっ！相手から目隠し攻撃や！", true);
+                }
+            }
+            if (onlineStarted) updateCounts();
+
+            // WebRTC ボイスチャット シグナリング処理
+            await handleVcSignaling(data);
+        };
+
+        // =========================================================
+        // WebRTC ボイスチャット（音声通話）ロジック
+        // =========================================================
+        function cleanupVc() {
+            if (vcPeer) {
+                try { vcPeer.close(); } catch (e) {}
+                vcPeer = null;
+            }
+            if (vcLocalStream) {
+                vcLocalStream.getTracks().forEach(t => t.stop());
+                vcLocalStream = null;
+            }
+            vcStarted = false;
+            vcMuted = false;
+            vcAppliedOffer = null;
+            vcAppliedAnswer = null;
+            vcAddedHostCandidates = 0;
+            vcAddedGuestCandidates = 0;
+            document.getElementById('btn-vc-mute').disabled = true;
+            document.getElementById('btn-vc-hangup').disabled = true;
+            document.getElementById('btn-vc-mute').textContent = "🎤 マイクON";
+            setVcStatus("未接続");
+        }
+
+        async function setupVcPeer() {
+            if (vcPeer) return vcPeer;
+            vcLocalStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            vcPeer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+            vcLocalStream.getTracks().forEach(track => vcPeer.addTrack(track, vcLocalStream));
+
+            vcPeer.ontrack = (event) => {
+                const audioEl = document.getElementById('vc-remote-audio');
+                if (audioEl && event.streams[0]) {
+                    audioEl.srcObject = event.streams[0];
+                    setVcStatus("🟢 通話中！");
+                }
+            };
+
+            const pendingCandidates = [];
+            vcPeer.onicecandidate = async (event) => {
+                if (!event.candidate || !window.OnlineMatch || !window.OnlineMatch.roomId) return;
+                pendingCandidates.push(event.candidate.toJSON());
+                if (window.OnlineMatch.role === 'host') {
+                    await window.OnlineMatch.sendState({ hostCandidates: pendingCandidates });
+                } else {
+                    await window.OnlineMatch.sendState({ guestCandidates: pendingCandidates });
+                }
+            };
+
+            document.getElementById('btn-vc-mute').disabled = false;
+            document.getElementById('btn-vc-hangup').disabled = false;
+            return vcPeer;
+        }
+
+        async function handleVcSignaling(data) {
+            if (!window.OnlineMatch || !window.OnlineMatch.role) return;
+            const role = window.OnlineMatch.role;
+
+            if (role === 'guest' && data.rtcOffer && data.rtcOffer !== vcAppliedOffer && vcStarted) {
+                vcAppliedOffer = data.rtcOffer;
+                try {
+                    const pc = await setupVcPeer();
+                    await pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(data.rtcOffer)));
+                    const answer = await pc.createAnswer();
+                    await pc.setLocalDescription(answer);
+                    await window.OnlineMatch.sendState({ rtcAnswer: JSON.stringify(answer) });
+                    setVcStatus("接続中...");
+                } catch (e) { console.error("VC guest error:", e); }
+            }
+
+            if (role === 'host' && data.rtcAnswer && data.rtcAnswer !== vcAppliedAnswer && vcPeer) {
+                vcAppliedAnswer = data.rtcAnswer;
+                try {
+                    await vcPeer.setRemoteDescription(new RTCSessionDescription(JSON.parse(data.rtcAnswer)));
+                    setVcStatus("🟢 通話中！");
+                } catch (e) { console.error("VC host answer error:", e); }
+            }
+
+            if (vcPeer && vcPeer.remoteDescription) {
+                if (role === 'host' && Array.isArray(data.guestCandidates)) {
+                    for (let i = vcAddedGuestCandidates; i < data.guestCandidates.length; i++) {
+                        try { await vcPeer.addIceCandidate(new RTCIceCandidate(data.guestCandidates[i])); } catch (e) {}
+                    }
+                    vcAddedGuestCandidates = data.guestCandidates.length;
+                }
+                if (role === 'guest' && Array.isArray(data.hostCandidates)) {
+                    for (let i = vcAddedHostCandidates; i < data.hostCandidates.length; i++) {
+                        try { await vcPeer.addIceCandidate(new RTCIceCandidate(data.hostCandidates[i])); } catch (e) {}
+                    }
+                    vcAddedHostCandidates = data.hostCandidates.length;
+                }
+            }
+        }
+
+        document.getElementById('btn-vc-toggle').addEventListener('click', async () => {
+            if (!window.OnlineMatch || !window.OnlineMatch.roomId) {
+                setVcStatus("先にオンライン部屋に入ってな！");
+                return;
+            }
+            try {
+                vcStarted = true;
+                setVcStatus("マイク準備中...");
+                const pc = await setupVcPeer();
+                if (window.OnlineMatch.role === 'host') {
+                    const offer = await pc.createOffer();
+                    await pc.setLocalDescription(offer);
+                    await window.OnlineMatch.sendState({ rtcOffer: JSON.stringify(offer), rtcAnswer: null, hostCandidates: [], guestCandidates: [] });
+                    setVcStatus("相手の通話開始待ち...");
+                } else {
+                    setVcStatus("ホストの応答待ち...");
+                }
+            } catch (e) {
+                console.error("VC start error:", e);
+                setVcStatus("マイクが許可されませんでした");
+            }
+        });
+
+        document.getElementById('btn-vc-mute').addEventListener('click', () => {
+            if (!vcLocalStream) return;
+            vcMuted = !vcMuted;
+            vcLocalStream.getAudioTracks().forEach(t => { t.enabled = !vcMuted; });
+            document.getElementById('btn-vc-mute').textContent = vcMuted ? "🔇 ミュート中" : "🎤 マイクON";
+        });
+
+        document.getElementById('btn-vc-hangup').addEventListener('click', () => {
+            cleanupVc();
         });
 
         // ゲームパッド仮想指カーソル制御（0.7倍速・指先芯ロック版）

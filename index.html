@@ -1235,6 +1235,150 @@
             }
         }
 
+        // オンライン部屋のリアルタイム更新を受信
+        window.onOnlineRoomUpdate = (data) => {
+            if (!data || !window.OnlineMatch || !window.OnlineMatch.roomId) return;
+            const role = window.OnlineMatch.role;
+            const statusEl = document.getElementById('online-status');
+            const startBtn = document.getElementById('btn-start-game');
+
+            if (data.status === 'waiting') {
+                if (role === 'host') {
+                    statusEl.textContent = '相手の入室待ち...';
+                    statusEl.className = 'text-amber-300 text-[11px] font-bold';
+                    startBtn.disabled = true;
+                    startBtn.textContent = '相手の入室を待っています...';
+                    startBtn.classList.add('opacity-60');
+                }
+            } else if (data.status === 'ready') {
+                if (role === 'host') {
+                    statusEl.textContent = '相手が入室しました！スタートを押してね';
+                    statusEl.className = 'text-emerald-300 text-[11px] font-bold';
+                    startBtn.disabled = false;
+                    startBtn.textContent = '相手が来たで！対戦スタート！ ➔';
+                    startBtn.classList.remove('opacity-60');
+                } else {
+                    statusEl.textContent = '入室完了！ホストの開始待ち...';
+                    statusEl.className = 'text-sky-300 text-[11px] font-bold';
+                    startBtn.disabled = true;
+                    startBtn.textContent = '部屋主のスタートを待っています...';
+                    startBtn.classList.add('opacity-60');
+                }
+            } else if (data.status === 'playing') {
+                if (!onlineStarted) {
+                    onlineStarted = true;
+                    statusEl.textContent = '対戦中！';
+                    statusEl.className = 'text-emerald-300 text-[11px] font-bold';
+                    startBtn.disabled = false;
+                    startBtn.classList.remove('opacity-60');
+                    document.getElementById('start-overlay').classList.add('hidden');
+                    initOnlineGame(data);
+                    speakOsaka("オンライン対戦スタートや！負けへんで〜！", true);
+                }
+
+                // 相手のスコアと残り枚数を画面に反映
+                const oppScore = role === 'host' ? data.guestScore : data.hostScore;
+                const oppRem = role === 'host' ? data.guestRemain : data.hostRemain;
+                if (typeof oppScore === 'number') {
+                    pcScore = oppScore;
+                    document.getElementById('pc-score').textContent = pcScore;
+                }
+                if (typeof oppRem === 'number') {
+                    document.getElementById('pc-remain').textContent = oppRem;
+                    document.getElementById('p2-cleared-text').textContent = `残${oppRem}枚 (消${136 - oppRem})`;
+                    const p1Rem = playerTiles.filter(t => !t.removed).length;
+                    const p1Cleared = 136 - p1Rem;
+                    const p2Cleared = 136 - oppRem;
+                    const ratio = Math.max(10, Math.min(90, 50 + (p1Cleared - p2Cleared) * 1.2));
+                    document.getElementById('gauge-p1').style.width = `${ratio}%`;
+                    document.getElementById('gauge-p2').style.width = `${100 - ratio}%`;
+                    document.getElementById('wanko-marker').style.left = `${ratio}%`;
+
+                    if (!isGameOver && oppRem === 0) {
+                        endGame('pc');
+                    }
+                }
+
+                // 目隠し攻撃の受信
+                const incomingBlindSeq = role === 'host' ? data.hostBlindSeq : data.guestBlindSeq;
+                const lastSeq = role === 'host' ? lastHostBlindSeq : lastGuestBlindSeq;
+                if (incomingBlindSeq && incomingBlindSeq !== lastSeq) {
+                    if (role === 'host') lastHostBlindSeq = incomingBlindSeq;
+                    else lastGuestBlindSeq = incomingBlindSeq;
+                    playerBlindSeconds = 10;
+                    document.getElementById('player-blind-alert').classList.remove('hidden');
+                    document.getElementById('player-blind-sec').textContent = playerBlindSeconds;
+                    renderBoard('player');
+                    speakOsaka("うわっ！相手から10秒目隠し攻撃や！", true);
+                }
+            }
+        };
+
+        // オンライン対戦用の同じ盤面でゲーム開始
+        function initOnlineGame(roomData) {
+            clearInterval(timerInterval);
+            clearTimeout(pcAiTimeoutId);
+            if (stalemateTimerId) clearInterval(stalemateTimerId);
+            if (stalemateTimerIdP2) clearInterval(stalemateTimerIdP2);
+
+            isStalemateWaiting = false;
+            isStalemateWaitingP2 = false;
+            isGameOver = false;
+            isGamePaused = false;
+
+            document.getElementById('player-stalemate-overlay').classList.add('hidden');
+            document.getElementById('pc-stalemate-overlay').classList.add('hidden');
+            document.getElementById('result-overlay').classList.add('hidden');
+            document.getElementById('pause-overlay').classList.add('hidden');
+            document.getElementById('player-blind-alert').classList.add('hidden');
+            document.getElementById('pc-blind-alert').classList.add('hidden');
+
+            handTimeout = SERVICE_SHOT_SECONDS;
+            score = 0;
+            pcHandTimeout = SERVICE_SHOT_SECONDS;
+            pcScore = 0;
+            playerBlindSeconds = 0;
+            pcBlindSeconds = 0;
+
+            currentShapeIndex = roomData.shapeIndex || 0;
+            document.getElementById('stage-theme-display').textContent = `🗻 ${SHAPE_NAMES[currentShapeIndex]}`;
+            document.getElementById('player-board-title').textContent = `【あなた】の手牌ピラミッド`;
+            document.getElementById('pc-board-title').textContent = `【相手】のリアルタイム戦況`;
+
+            const seedTiles = JSON.parse(roomData.tilesSeed);
+            playerTiles = seedTiles.map(t => ({
+                ...t,
+                type: JSON.parse(JSON.stringify(t.type)),
+                removed: false,
+                selected: false,
+                hintHighlight: false,
+                pcTarget: false,
+                isBlocked: false
+            }));
+            pcTiles = seedTiles.map(t => ({
+                ...t,
+                type: JSON.parse(JSON.stringify(t.type)),
+                removed: false,
+                selected: false,
+                hintHighlight: false,
+                pcTarget: false,
+                isBlocked: false
+            }));
+
+            setupInitialDOMPool('player');
+            setupInitialDOMPool('pc');
+            forceRefreshContents('player');
+            forceRefreshContents('pc');
+            updateBlockStates('player');
+            updateBlockStates('pc');
+            renderBoard('player');
+            renderBoard('pc');
+            updateCounts();
+            updateItemButtons();
+            runStartCountdown();
+            setTimeout(resizeBoards, 50);
+        }
+
         // 1P 牌クリック（pointerdownで即応）
         function handleTileClick(tile) {
             if (isGameOver || isGamePaused) return;
@@ -2047,11 +2191,80 @@
 
         document.getElementById('btn-start-game').addEventListener('click', () => {
             initAudio();
+            if (p2Mode === 'online') {
+                if (!window.OnlineMatch || !window.OnlineMatch.roomId) {
+                    showStatus("先に「部屋をつくる」か「部屋に入る」を押してや！");
+                    return;
+                }
+                if (window.OnlineMatch.role === 'host') {
+                    window.OnlineMatch.sendState({ status: 'playing' });
+                }
+                return;
+            }
             carriedOverScore = 0;
             pcLevel = parseInt(document.getElementById('start-pc-level').value, 10);
             document.getElementById('start-overlay').classList.add('hidden');
             initGame();
             speakOsaka("勝負開始や！負けへんで〜！", true);
+        });
+
+        // 部屋をつくるボタン
+        document.getElementById('btn-create-room').addEventListener('click', async () => {
+            initAudio();
+            const roomId = document.getElementById('room-id-input').value.trim();
+            if (!roomId) {
+                document.getElementById('online-status').textContent = '合言葉を入力してね！';
+                return;
+            }
+            document.getElementById('online-status').textContent = '部屋を作成中...';
+            onlineStarted = false;
+
+            let tilePool = [];
+            TILE_TYPES.forEach(type => {
+                for (let i = 0; i < 4; i++) {
+                    tilePool.push(JSON.parse(JSON.stringify(type)));
+                }
+            });
+            const shapeIndex = Math.floor(Math.random() * SHAPE_NAMES.length);
+            const coords = buildLayoutCoordinates(shapeIndex);
+            let seedTiles = [];
+            let attempts = 0;
+            do {
+                shuffleArray(tilePool);
+                seedTiles = coords.map((pos, idx) => ({
+                    id: idx,
+                    type: tilePool[idx],
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z
+                }));
+                attempts++;
+            } while (!checkBoardHasPairs(seedTiles.map(t => ({ ...t, removed: false, isBlocked: false }))) && attempts < 200);
+
+            const ok = await window.OnlineMatch.createRoom(roomId, { shapeIndex, tiles: seedTiles });
+            if (!ok) {
+                document.getElementById('online-status').textContent = '作成失敗（ネット接続を確認）';
+            }
+        });
+
+        // 部屋に入るボタン
+        document.getElementById('btn-join-room').addEventListener('click', async () => {
+            initAudio();
+            const roomId = document.getElementById('room-id-input').value.trim();
+            if (!roomId) {
+                document.getElementById('online-status').textContent = '合言葉を入力してね！';
+                return;
+            }
+            document.getElementById('online-status').textContent = '部屋を検索中...';
+            onlineStarted = false;
+
+            const res = await window.OnlineMatch.joinRoom(roomId);
+            if (!res.ok) {
+                document.getElementById('online-status').textContent = res.reason;
+                return;
+            }
+            // ホストに「入室完了（スタート可能）」を通知
+            await window.OnlineMatch.sendState({ status: 'ready' });
         });
 
         document.getElementById('btn-mute').addEventListener('click', () => {

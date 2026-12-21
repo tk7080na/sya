@@ -584,7 +584,14 @@
             async ensureInit() {
                 if (this.ready) return true;
                 try {
-                    const firebaseConfig = JSON.parse(__firebase_config);
+                    const firebaseConfig = {
+                        apiKey: "AIzaSyBEqjTjUqySFuftWQnzjSl3Kyhl3AN3gqk",
+                        authDomain: "syan-cacf9.firebaseapp.com",
+                        projectId: "syan-cacf9",
+                        storageBucket: "syan-cacf9.firebasestorage.app",
+                        messagingSenderId: "876046012538",
+                        appId: "1:876046012538:web:0ff1af8e96204ce6166bc3"
+                    };
                     this.app = initializeApp(firebaseConfig);
                     this.db = getFirestore(this.app);
                     this.auth = getAuth(this.app);

@@ -1,0 +1,2175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>上海パズルゲーム (Mahjong Solitaire) - 快適操作・完全発声版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            background-color: #2b4436;
+            background-image: radial-gradient(#345241 15%, transparent 15%);
+            background-size: 12px 12px;
+            user-select: none;
+            -webkit-user-select: none;
+            overflow-x: hidden;
+        }
+
+        /* 盤面コンテナ：3Dパースペクティブによる当たり判定ズレを防止するため2D座標ベースで立体影を表現 */
+        .board-container {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: visible;
+            width: 100%;
+            touch-action: manipulation;
+        }
+
+        .board {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: 780px;
+            height: 780px;
+            transform-origin: center center;
+            will-change: transform;
+        }
+
+        /* 牌サイズ 68x90：preserve-3dを廃止し、どの拡大率でも100%正確なマウス当たり判定を維持 */
+        .tile {
+            position: absolute;
+            width: 68px;
+            height: 90px;
+            background: linear-gradient(145deg, #ffffff 0%, #fcf8ee 75%, #f3ebd8 100%);
+            border-radius: 9px;
+            box-shadow: 
+                -1px 1px 0px #efebe0,
+                -2px 2px 0px #e2ddd0,
+                -3px 3px 0px #8fa89b,
+                -4px 4px 0px #80998c,
+                -5px 5px 0px #718a7d,
+                -6px 6px 0px #627b6e,
+                -7px 7px 0px #546c60,
+                -8px 8px 0px #46594d,
+                -12px 14px 18px rgba(10, 25, 15, 0.45);
+            transition: transform 0.08s ease-out, background 0.1s, border-color 0.1s, filter 0.12s;
+            cursor: pointer !important;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-user-drag: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            border: 1.5px solid #ffffff;
+            pointer-events: auto !important;
+            touch-action: manipulation;
+        }
+
+        /* 牌内部のパーツがマウスイベントやカーソル判定を邪魔しないよう完全透過 */
+        .tile * {
+            pointer-events: none !important;
+            user-select: none !important;
+        }
+
+        /* 選択可能な牌にマウスが乗った時の明確なフィードバック */
+        .tile:not(.blocked):hover {
+            border-color: #f59e0b;
+            filter: brightness(1.04);
+        }
+
+        .tile.selected {
+            background: #fff3cd;
+            border: 3px solid #d97706;
+            box-shadow: 
+                -1px 1px 0px #efebe0, -2px 2px 0px #e2ddd0, -3px 3px 0px #8fa89b, -4px 4px 0px #80998c, -5px 5px 0px #718a7d, -6px 6px 0px #627b6e, -7px 7px 0px #546c60, -8px 8px 0px #46594d,
+                -16px 24px 28px rgba(10, 25, 15, 0.55), 0px 0px 24px rgba(217, 119, 6, 0.85);
+        }
+
+        .tile.selected-p2 {
+            background: #e0f2fe;
+            border: 3px solid #0284c7;
+            box-shadow: 
+                -1px 1px 0px #efebe0, -2px 2px 0px #e2ddd0, -3px 3px 0px #8fa89b, -4px 4px 0px #80998c, -5px 5px 0px #718a7d, -6px 6px 0px #627b6e, -7px 7px 0px #546c60, -8px 8px 0px #46594d,
+                -16px 24px 28px rgba(10, 25, 15, 0.55), 0px 0px 24px rgba(2, 132, 199, 0.85);
+        }
+
+        /* 歩行ワンコアニメーション（マウスクリックを邪魔しない） */
+        @keyframes wankoWalk {
+            0%, 100% { transform: translateY(0px) rotate(-6deg); }
+            25% { transform: translateY(-4px) rotate(0deg); }
+            50% { transform: translateY(0px) rotate(6deg); }
+            75% { transform: translateY(-4px) rotate(0deg); }
+        }
+        .walking-wanko {
+            display: inline-block;
+            animation: wankoWalk 1.1s infinite ease-in-out;
+            filter: drop-shadow(0 0 3px #ffffff) drop-shadow(0 3px 6px rgba(0, 0, 0, 0.85));
+            pointer-events: none;
+        }
+
+        /* 仮想指カーソル（マウス操作の邪魔を絶対にしない） */
+        .virtual-pointer {
+            position: absolute;
+            font-size: 40px;
+            line-height: 1;
+            pointer-events: none !important;
+            z-index: 250000;
+            user-select: none;
+            transform: translate(0px, 0px);
+            transition: transform 0.03s ease-out;
+        }
+        .virtual-pointer.p1-color {
+            filter: drop-shadow(0 0 3px #ffffff) drop-shadow(0 0 10px #f59e0b) drop-shadow(0 0 20px #f59e0b);
+        }
+        .virtual-pointer.p2-color {
+            filter: drop-shadow(0 0 3px #ffffff) drop-shadow(0 0 10px #38bdf8) drop-shadow(0 0 20px #38bdf8);
+        }
+        .virtual-pointer.clicking {
+            transform: scale(0.82) rotate(-12deg) !important;
+            filter: drop-shadow(0 0 5px #ffffff) drop-shadow(0 0 12px #ef4444) drop-shadow(0 0 25px #ef4444) !important;
+        }
+
+        .tile.pointer-hover-p1 {
+            border-color: #f59e0b !important;
+            box-shadow: 0 0 20px rgba(245, 158, 11, 0.85), -8px 8px 0px #46594d;
+        }
+        .tile.pointer-hover-p2 {
+            border-color: #38bdf8 !important;
+            box-shadow: 0 0 20px rgba(56, 189, 248, 0.85), -8px 8px 0px #46594d;
+        }
+
+        .btn-item-hovered {
+            background-color: #4b5563 !important;
+            border-color: #f59e0b !important;
+            box-shadow: 0 0 14px #f59e0b !important;
+            transform: scale(1.04) !important;
+        }
+        .btn-item-hovered-p2 {
+            background-color: #4b5563 !important;
+            border-color: #38bdf8 !important;
+            box-shadow: 0 0 14px #38bdf8 !important;
+            transform: scale(1.04) !important;
+        }
+
+        .tile.pc-target {
+            background: #fce7f3;
+            border: 2.5px solid #db2777;
+            box-shadow: 0 0 18px #db2777;
+        }
+
+        @keyframes tileHintFlash {
+            0%, 100% { background: #00ffff; border-color: #00f0ff; box-shadow: 0 0 32px #00ffff, inset 0 0 14px #ffffff; }
+            50% { background: #e0f2fe; border-color: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
+        }
+        @keyframes content3dJump {
+            0%, 100% { transform: translateY(0) scale(1); }
+            50% { transform: translateY(-10px) scale(1.18); filter: drop-shadow(0 10px 4px rgba(0,0,0,0.35)); }
+        }
+        
+        .tile.hint-highlight {
+            animation: tileHintFlash 0.4s infinite ease-in-out;
+        }
+        .tile.hint-highlight .tile-content-wrapper {
+            animation: content3dJump 0.4s infinite ease-in-out;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            width: 100%;
+            height: 100%;
+        }
+
+        .tile.blocked {
+            filter: brightness(0.76) contrast(0.92);
+            cursor: not-allowed !important;
+        }
+
+        .tile-inner-haku {
+            border: 3.5px double #3b526d;
+            width: 45px;
+            height: 64px;
+            border-radius: 7px;
+            background: transparent;
+            box-shadow: inset 0px 0px 4px rgba(0,0,0,0.05);
+        }
+        
+        .pin-layout-container { display: flex; flex-direction: column; justify-content: center; align-items: center; width: 54px; height: 68px; gap: 3.5px; }
+        .pin-row { display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 4.5px; width: 100%; }
+        .pin-dot { width: 13px; height: 13px; background-color: #1a4593; border-radius: 50%; position: relative; box-shadow: inset 1px 1px 1px rgba(255,255,255,0.4), 0.5px 0.5px 1px rgba(0,0,0,0.2); }
+        .pin-dot::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: transparent; border: 1.8px dashed rgba(255,255,255,0.7); }
+        .pin-dot.red { background-color: #b91c1c; }
+        .pin-dot.red::after { border: 1.5px solid #ffffff; }
+
+        .sou-layout-container { display: flex; flex-direction: column; justify-content: center; align-items: center; width: 56px; height: 68px; gap: 4.5px; }
+        .sou-row { display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 3.5px; width: 100%; }
+        .sou-stick { width: 8.5px; height: 19.5px; background-color: #15803d; border-radius: 2.5px; box-shadow: inset 1px 1px 0px rgba(255,255,255,0.35); position: relative; }
+        .sou-stick::before { content: ''; position: absolute; top: 4.5px; left: 2.5px; width: 3.5px; height: 10px; background: rgba(0,0,0,0.2); border-radius: 1.5px; }
+        .sou-stick.red { background-color: #b91c1c; }
+        .sou-stick.blue { background-color: #1a4593; }
+        .sou-stick.short { height: 15px; }
+
+        .massive-kanji {
+            font-family: 'Arial Black', -apple-system, BlinkMacSystemFont, sans-serif !important;
+            font-weight: 900 !important;
+            letter-spacing: -0.05em !important;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.25);
+        }
+
+        /* 消去時のポップアップエフェクト（マウス干渉ゼロ） */
+        @keyframes scoreFloat {
+            0% { opacity: 1; transform: translate(-50%, 0) scale(0.8); }
+            50% { opacity: 1; transform: translate(-50%, -28px) scale(1.15); }
+            100% { opacity: 0; transform: translate(-50%, -50px) scale(1); }
+        }
+        .float-fx {
+            position: absolute;
+            pointer-events: none !important;
+            font-weight: 900;
+            font-size: 20px;
+            color: #fde047;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.9), 0 0 10px #f59e0b;
+            z-index: 100000;
+            animation: scoreFloat 0.7s ease-out forwards;
+        }
+    </style>
+</head>
+<body class="text-white min-h-screen flex flex-col items-center p-2 md:p-4">
+
+    <!-- タイトル・モード選択スタート画面 -->
+    <div id="start-overlay" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-[300000] flex items-center justify-center p-4">
+        <div class="bg-emerald-950 border-2 border-amber-400 rounded-2xl max-w-xl w-full p-6 shadow-2xl text-center space-y-5">
+            <div class="inline-block bg-amber-500/20 border border-amber-400 text-amber-300 px-3 py-1 rounded-full text-xs font-bold tracking-wider">
+                MAHJONG SOLITAIRE BATTLE
+            </div>
+            <h1 class="text-3xl md:text-4xl font-black text-amber-300 drop-shadow">🀄 上海パズルバトル</h1>
+            <p class="text-emerald-200 text-sm">大阪弁ライバルとの白熱牌取り合戦！拡大表示でも爆速レスポンス仕様</p>
+
+            <div class="bg-black/40 rounded-xl p-4 text-left space-y-3 border border-emerald-700">
+                <div class="font-bold text-amber-300 text-sm">🕹️ 1P (左) 操作方法</div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button id="mode-p1-mouse" class="p1-mode-btn bg-amber-600 border-2 border-amber-300 rounded-lg py-2 px-3 text-xs font-bold text-white shadow">
+                        🖱️ マウス / タッチ操作
+                    </button>
+                    <button id="mode-p1-pad" class="p1-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-3 text-xs font-bold text-emerald-200">
+                        🎮 コントローラー1
+                    </button>
+                </div>
+
+                <div class="font-bold text-sky-300 text-sm pt-2">⚔️ 2P (右) 対戦相手 & 操作方法</div>
+                <div class="grid grid-cols-3 gap-2">
+                    <button id="mode-p2-ai" class="p2-mode-btn bg-sky-600 border-2 border-sky-300 rounded-lg py-2 px-2 text-xs font-bold text-white shadow">
+                        🤖 PCライバル
+                    </button>
+                    <button id="mode-p2-pad" class="p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200">
+                        👥 人間(コントローラ2)
+                    </button>
+                    <button id="mode-p2-online" class="p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200">
+                        🌐 オンライン対戦
+                    </button>
+                </div>
+
+                <!-- オンライン対戦ルーム設定パネル -->
+                <div id="online-panel" class="hidden bg-sky-950/60 border border-sky-500/60 rounded-xl p-3 space-y-2.5">
+                    <div class="text-xs font-bold text-sky-200 flex items-center justify-between">
+                        <span>📡 オンライン部屋（合言葉4桁）</span>
+                        <span id="online-status" class="text-amber-300 text-[11px]">未接続</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <input id="room-id-input" type="text" maxlength="6" placeholder="例: 1234" class="flex-1 bg-slate-900 border border-sky-400 rounded-lg px-3 py-1.5 text-sm font-mono font-bold text-white text-center tracking-widest" />
+                        <button id="btn-create-room" class="bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs px-3 py-2 rounded-lg shadow cursor-pointer whitespace-nowrap">
+                            部屋をつくる
+                        </button>
+                        <button id="btn-join-room" class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs px-3 py-2 rounded-lg shadow cursor-pointer whitespace-nowrap">
+                            部屋に入る
+                        </button>
+                    </div>
+                    <div class="text-[11px] text-sky-200/90">
+                        ※同じ合言葉を入力したスマホ・PC同士でリアルタイム対戦できます！
+                    </div>
+                </div>
+
+                <div class="pt-2 flex items-center justify-between">
+                    <span class="text-xs font-bold text-emerald-200">┗ 🤖 PCの強さレベル (AI対戦時)</span>
+                    <select id="start-pc-level" class="bg-emerald-900 border border-amber-400 text-amber-200 rounded-lg px-3 py-1.5 text-xs font-bold">
+                        <option value="10" selected>Level 10 （標準・弱め）</option>
+                        <option value="9">Level 9</option>
+                        <option value="8">Level 8</option>
+                        <option value="7">Level 7 （4枚封印）</option>
+                        <option value="6">Level 6</option>
+                        <option value="5">Level 5</option>
+                        <option value="4">Level 4</option>
+                        <option value="3">Level 3</option>
+                        <option value="2">Level 2</option>
+                        <option value="1">Level 1 （最強）</option>
+                    </select>
+                </div>
+            </div>
+
+            <button id="btn-start-game" class="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-lg rounded-xl shadow-lg transform transition active:scale-95 cursor-pointer">
+                対戦スタート！ ➔
+            </button>
+            <p class="text-[11px] text-emerald-300/80">※コントローラーを使う場合は、ボタンを1回押してから選んでな！</p>
+        </div>
+    </div>
+
+    <!-- 勝敗リザルト画面 -->
+    <div id="result-overlay" class="hidden fixed inset-0 bg-black/85 backdrop-blur-sm z-[300000] flex items-center justify-center p-4">
+        <div class="bg-emerald-950 border-2 border-amber-400 rounded-2xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl">
+            <div id="result-badge" class="text-5xl font-black text-amber-300">YOU WIN</div>
+            <div id="result-message" class="text-lg font-bold text-white">あなたの勝ちや！</div>
+            <div id="result-detail" class="text-sm text-emerald-200 bg-black/40 p-3 rounded-xl"></div>
+            <div class="flex flex-col gap-2 pt-2">
+                <button id="btn-result-continue" class="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl shadow cursor-pointer">
+                    次のゲームに進むで！
+                </button>
+                <button id="btn-result-menu" class="w-full py-2.5 bg-emerald-800 hover:bg-emerald-700 text-white font-bold rounded-xl cursor-pointer">
+                    メニュー画面へ戻る ➔
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ポーズ画面 -->
+    <div id="pause-overlay" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-[290000] flex items-center justify-center p-4">
+        <div class="bg-emerald-950 border-2 border-amber-400 rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+            <div class="text-3xl font-black text-amber-300">PAUSE</div>
+            <p class="text-sm text-emerald-200">ゲームは一時停止中やで。<br>ゆっくり一呼吸入れてから再開しなはれ！</p>
+            <button id="btn-resume" class="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl shadow cursor-pointer">
+                ゲームを再開する ▶
+            </button>
+        </div>
+    </div>
+
+    <!-- ヘッダーステータスバー -->
+    <header class="w-full max-w-[1600px] bg-emerald-950/90 border border-emerald-700/80 rounded-2xl p-2.5 md:p-3 mb-2 shadow-xl">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <!-- タイトル＆陣形＆拡大ズームコントロール -->
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-lg md:text-xl font-black text-amber-300">🀄 上海パズル</span>
+                <span id="stage-theme-display" class="bg-emerald-800/90 border border-emerald-600 px-2.5 py-0.5 rounded-full text-xs font-bold text-amber-200">
+                    🗻 末広・富士山型
+                </span>
+                <!-- 盤面拡大ズーム調整ボタン（大きく表示しても当たり判定が狂わない） -->
+                <div class="flex items-center bg-black/40 border border-emerald-700 rounded-lg px-1.5 py-0.5 gap-1">
+                    <span class="text-[11px] text-emerald-300 font-bold">🔍表示倍率:</span>
+                    <button id="btn-zoom-out" class="px-1.5 py-0.5 bg-emerald-800 hover:bg-emerald-700 rounded text-xs font-bold cursor-pointer">－</button>
+                    <span id="zoom-level-label" class="text-xs font-mono font-bold text-amber-300 w-10 text-center">80%</span>
+                    <button id="btn-zoom-in" class="px-1.5 py-0.5 bg-emerald-800 hover:bg-emerald-700 rounded text-xs font-bold cursor-pointer">＋</button>
+                </div>
+            </div>
+
+            <!-- 1P vs 2P スコア・タイマー -->
+            <div class="flex items-center gap-2 md:gap-4 bg-black/40 px-3 py-1.5 rounded-xl border border-emerald-800">
+                <div class="flex items-center gap-2">
+                    <span class="font-black text-amber-400 text-sm">👤 1P</span>
+                    <span class="bg-amber-950/80 border border-amber-500/50 px-2 py-0.5 rounded text-xs font-mono font-bold text-amber-200">⏱ <span id="timer">30</span>s</span>
+                    <span class="bg-emerald-900 px-2 py-0.5 rounded text-xs font-bold text-amber-300">Pt <span id="score">0</span></span>
+                    <span class="text-xs font-bold text-emerald-200">残 <span id="player-remain" class="text-white font-black">136</span></span>
+                </div>
+
+                <span class="font-black text-rose-400 text-sm px-1">VS</span>
+
+                <div class="flex items-center gap-2">
+                    <span class="font-black text-sky-400 text-sm">🤖 2P</span>
+                    <span class="bg-sky-950/80 border border-sky-500/50 px-2 py-0.5 rounded text-xs font-mono font-bold text-sky-200">⏱ <span id="pc-timer">30</span>s</span>
+                    <span class="bg-emerald-900 px-2 py-0.5 rounded text-xs font-bold text-sky-300">Pt <span id="pc-score">0</span></span>
+                    <span class="text-xs font-bold text-emerald-200">残 <span id="pc-remain" class="text-white font-black">136</span></span>
+                </div>
+            </div>
+
+            <!-- 操作ボタン群 -->
+            <div class="flex items-center gap-1.5 flex-wrap">
+                <select id="pc-level-select" class="bg-emerald-900 border border-emerald-600 text-xs font-bold rounded-lg px-2 py-1.5 text-amber-200 cursor-pointer">
+                    <option value="10" selected>Lv.10</option>
+                    <option value="9">Lv.9</option>
+                    <option value="8">Lv.8</option>
+                    <option value="7">Lv.7</option>
+                    <option value="6">Lv.6</option>
+                    <option value="5">Lv.5</option>
+                    <option value="4">Lv.4</option>
+                    <option value="3">Lv.3</option>
+                    <option value="2">Lv.2</option>
+                    <option value="1">Lv.1</option>
+                </select>
+                <button id="btn-mute" class="bg-emerald-800 hover:bg-emerald-700 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-emerald-600 cursor-pointer">🔊 ON</button>
+                <button id="btn-pause" class="bg-emerald-800 hover:bg-emerald-700 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-emerald-600 cursor-pointer">⏸️ ポーズ</button>
+                <button id="btn-reset" class="bg-amber-600 hover:bg-amber-500 text-slate-950 px-3 py-1.5 rounded-lg text-xs font-black shadow cursor-pointer">新規ゲーム</button>
+            </div>
+        </div>
+
+        <!-- 戦況プログレスバー＆歩行ワンコ -->
+        <div class="mt-2 pt-1.5 border-t border-emerald-800/80 flex items-center gap-3">
+            <span class="text-xs font-black text-amber-300 whitespace-nowrap">1P <span id="p1-cleared-text">消0</span></span>
+            <div class="relative flex-1 h-4 bg-slate-900 rounded-full overflow-visible border border-emerald-700 flex items-center">
+                <div id="gauge-p1" class="h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-l-full transition-all duration-300" style="width: 50%;"></div>
+                <div id="gauge-p2" class="h-full bg-gradient-to-l from-sky-500 to-cyan-400 rounded-r-full transition-all duration-300" style="width: 50%;"></div>
+                <!-- 戦況ライン上をトコトコ歩くワンコ -->
+                <div id="wanko-marker" class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 text-xl transition-all duration-300 pointer-events-none z-20" style="left: 50%;">
+                    <span class="walking-wanko">🐶</span>
+                </div>
+            </div>
+            <span class="text-xs font-black text-sky-300 whitespace-nowrap">2P <span id="p2-cleared-text">消0</span></span>
+        </div>
+
+        <!-- 実況メッセージバー -->
+        <div class="mt-1.5 bg-black/45 rounded-lg px-3 py-1 flex items-center justify-between text-xs border border-emerald-800/60">
+            <div class="flex items-center gap-2 truncate">
+                <span class="font-black text-amber-400 shrink-0">📢 実況:</span>
+                <span id="pc-log-text" class="text-emerald-100 font-bold truncate">「私、本気出すわ！勝負開始や！」</span>
+            </div>
+            <span id="status-banner" class="hidden bg-rose-600 text-white px-2 py-0.5 rounded font-bold text-[11px] shrink-0"></span>
+        </div>
+    </header>
+
+    <!-- メイン対戦エリア（左右2分割） -->
+    <main class="w-full max-w-[1600px] grid grid-cols-1 lg:grid-cols-2 gap-3 flex-1">
+        
+        <!-- 1P (左) フィールド -->
+        <section id="player-field-column" class="relative bg-emerald-950/65 border-2 border-amber-500/40 rounded-2xl p-2 flex flex-col justify-between shadow-xl overflow-visible">
+            <div class="flex items-center justify-between px-2 py-1">
+                <h2 id="player-board-title" class="text-sm font-black text-amber-300">【1P】の手牌ピラミッド</h2>
+                <span class="text-[11px] text-emerald-300">消せるペア: <strong id="p1-pairs-count" class="text-amber-300">0</strong>組</span>
+            </div>
+
+            <!-- 盤面エリア -->
+            <div id="board-container-player" class="board-container my-auto">
+                <div id="game-board" class="board"></div>
+
+                <!-- 1P 手づまり通知 -->
+                <div id="player-stalemate-overlay" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-rose-950/95 border-2 border-rose-400 text-white px-4 py-2 rounded-xl text-center shadow-xl z-[150000] pointer-events-none">
+                    <div id="stalemate-title-p1" class="text-rose-300 font-black text-sm">🚨 1P 手づまり発生！</div>
+                    <p id="stalemate-desc-p1" class="text-[11px] text-emerald-100 mt-0.5">下のショップ「🔄 総入れ替え (10Pt)」で打開してや！</p>
+                </div>
+
+                <!-- 1P 目隠し攻撃アラート -->
+                <div id="player-blind-alert" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-purple-950/90 border-2 border-purple-400 text-purple-100 px-4 py-1.5 rounded-full text-xs font-black shadow-lg z-[140000] pointer-events-none">
+                    🙈 目隠し攻撃中！ 残り <span id="player-blind-sec" class="text-amber-300">10</span>秒
+                </div>
+            </div>
+
+            <!-- 1P 戦術ショップ -->
+            <div class="mt-2 bg-black/50 border border-amber-500/40 rounded-xl p-2">
+                <div class="flex items-center justify-between text-[11px] text-amber-200 font-bold mb-1.5 px-1">
+                    <span>🎁 1P 専用戦術ショップ (各 10Pt消費)</span>
+                    <span id="p1-shop-hint" class="text-emerald-300">10Pt貯まると発動可能！</span>
+                </div>
+                <div class="grid grid-cols-4 gap-1.5">
+                    <button id="item-hint-p1" class="p1-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-cyan-300">💡 牌が光る</div>
+                        <div class="text-[10px] text-amber-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-blind-p1" class="p1-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-purple-300">⏱ 目隠し</div>
+                        <div class="text-[10px] text-amber-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-shuffle-p1" class="p1-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-emerald-300">🔄 総入れ替え</div>
+                        <div class="text-[10px] text-amber-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-clear4-p1" class="p1-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-rose-300">💣 4枚消去</div>
+                        <div class="text-[10px] text-amber-300 font-bold">10 Pts</div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 1P コントローラー用仮想カーソル -->
+            <div id="virtual-pointer-p1" class="virtual-pointer p1-color hidden">👆</div>
+        </section>
+
+        <!-- 2P (右) フィールド -->
+        <section id="pc-field-column" class="relative bg-emerald-950/65 border-2 border-sky-500/40 rounded-2xl p-2 flex flex-col justify-between shadow-xl overflow-visible">
+            <div class="flex items-center justify-between px-2 py-1">
+                <h2 id="pc-board-title" class="text-sm font-black text-sky-300">【2P】のリアルタイム対戦画面</h2>
+                <span class="text-[11px] text-emerald-300">消せるペア: <strong id="p2-pairs-count" class="text-sky-300">0</strong>組</span>
+            </div>
+
+            <!-- 盤面エリア -->
+            <div id="board-container-pc" class="board-container my-auto">
+                <div id="pc-game-board" class="board"></div>
+
+                <!-- 2P 手づまり通知 -->
+                <div id="pc-stalemate-overlay" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-rose-950/95 border-2 border-rose-400 text-white px-4 py-2 rounded-xl text-center shadow-xl z-[150000] pointer-events-none">
+                    <div id="stalemate-title-p2" class="text-rose-300 font-black text-sm">🚨 2P 手づまり発生！</div>
+                    <p id="stalemate-desc-p2" class="text-[11px] text-emerald-100 mt-0.5">下のショップ「🔄 総入れ替え (10Pt)」で打開してや！</p>
+                </div>
+
+                <!-- 2P 目隠し攻撃アラート -->
+                <div id="pc-blind-alert" class="hidden absolute top-3 left-1/2 -translate-x-1/2 bg-purple-950/90 border-2 border-purple-400 text-purple-100 px-4 py-1.5 rounded-full text-xs font-black shadow-lg z-[140000] pointer-events-none">
+                    🙈 2P目隠し中！ 残り <span id="pc-blind-sec" class="text-sky-300">10</span>秒
+                </div>
+            </div>
+
+            <!-- 2P 戦術ショップ -->
+            <div class="mt-2 bg-black/50 border border-sky-500/40 rounded-xl p-2">
+                <div class="flex items-center justify-between text-[11px] text-sky-200 font-bold mb-1.5 px-1">
+                    <span>🎁 2P 専用戦術ショップ (各 10Pt消費)</span>
+                    <span id="p2-shop-hint" class="text-emerald-300">ライバル戦術待機中</span>
+                </div>
+                <div class="grid grid-cols-4 gap-1.5">
+                    <button id="item-hint-p2" class="p2-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-cyan-300">💡 牌が光る</div>
+                        <div class="text-[10px] text-sky-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-blind-p2" class="p2-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-purple-300">⏱ 目隠し</div>
+                        <div class="text-[10px] text-sky-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-shuffle-p2" class="p2-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-emerald-300">🔄 総入れ替え</div>
+                        <div class="text-[10px] text-sky-300 font-bold">10 Pts</div>
+                    </button>
+                    <button id="item-clear4-p2" class="p2-shop-btn bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-600 rounded-lg py-1.5 px-1 text-center transition cursor-pointer">
+                        <div class="text-xs font-black text-rose-300">💣 4枚消去</div>
+                        <div class="text-[10px] text-sky-300 font-bold">10 Pts</div>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 2P コントローラー用仮想カーソル -->
+            <div id="virtual-pointer-p2" class="virtual-pointer p2-color hidden">👆</div>
+        </section>
+    </main>
+
+    <!-- オンライン対戦ボイスチャットパネル（オンライン対戦時に表示） -->
+    <section id="online-chat-panel" class="hidden w-full max-w-[1600px] mt-3 bg-emerald-950/90 border-2 border-sky-500/50 rounded-2xl p-3 shadow-xl">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+                <h3 class="text-sm font-black text-sky-300 flex items-center gap-1.5">
+                    🎙️ ボイスチャット（音声通話）
+                </h3>
+                <span id="vc-status" class="bg-slate-800 border border-slate-600 text-emerald-200 px-2.5 py-0.5 rounded-full text-[11px] font-bold">
+                    未接続
+                </span>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button id="btn-vc-toggle" type="button" class="bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs px-4 py-2 rounded-xl shadow cursor-pointer whitespace-nowrap">
+                    🎙️ 通話を開始する
+                </button>
+                <button id="btn-vc-mute" type="button" disabled class="bg-emerald-800 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold text-xs px-3 py-2 rounded-xl border border-emerald-600 cursor-pointer whitespace-nowrap">
+                    🎤 マイクON
+                </button>
+                <button id="btn-vc-hangup" type="button" disabled class="bg-rose-700 hover:bg-rose-600 disabled:opacity-40 text-white font-bold text-xs px-3 py-2 rounded-xl cursor-pointer whitespace-nowrap">
+                    📴 切断
+                </button>
+            </div>
+        </div>
+        <p class="text-[11px] text-emerald-300/90 mt-1.5">
+            ※両方がオンライン部屋に入った後、「通話を開始する」を押してマイクを許可するとリアルタイムで話せます（スマホ・PC対応）。
+        </p>
+        <!-- 相手の音声再生用（非表示） -->
+        <audio id="vc-remote-audio" autoplay playsinline></audio>
+    </section>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // オンライン通信対戦用の共有マネージャー
+        window.OnlineMatch = {
+            app: null,
+            db: null,
+            auth: null,
+            user: null,
+            appId: typeof __app_id !== 'undefined' ? __app_id : 'default-app-id',
+            roomId: null,
+            role: null, // 'host' (1P) | 'guest' (2P)
+            unsubscribe: null,
+            ready: false,
+
+            async ensureInit() {
+                if (this.ready) return true;
+                try {
+                    const firebaseConfig = JSON.parse(__firebase_config);
+                    this.app = initializeApp(firebaseConfig);
+                    this.db = getFirestore(this.app);
+                    this.auth = getAuth(this.app);
+
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(this.auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(this.auth);
+                    }
+                    this.user = this.auth.currentUser;
+                    this.ready = true;
+                    return true;
+                } catch (e) {
+                    console.error("Online init error:", e);
+                    return false;
+                }
+            },
+
+            getRoomRef(roomId) {
+                return doc(this.db, 'artifacts', this.appId, 'public', 'data', 'shanghai_rooms', roomId);
+            },
+
+            async createRoom(roomId, initialPayload) {
+                const ok = await this.ensureInit();
+                if (!ok || !this.user) return false;
+                this.roomId = roomId;
+                this.role = 'host';
+                const ref = this.getRoomRef(roomId);
+                await setDoc(ref, {
+                    status: 'waiting',
+                    hostId: this.user.uid,
+                    guestId: null,
+                    shapeIndex: initialPayload.shapeIndex,
+                    tilesSeed: JSON.stringify(initialPayload.tiles),
+                    hostScore: 0,
+                    hostRemain: 136,
+                    guestScore: 0,
+                    guestRemain: 136,
+                    hostBlindSeq: 0,
+                    guestBlindSeq: 0,
+                    winner: null,
+                    rtcOffer: null,
+                    rtcAnswer: null,
+                    hostCandidates: [],
+                    guestCandidates: [],
+                    updatedAt: Date.now()
+                });
+                this.listenRoom(roomId);
+                return true;
+            },
+
+            async joinRoom(roomId) {
+                const ok = await this.ensureInit();
+                if (!ok || !this.user) return { ok: false, reason: '接続できませんでした' };
+                const ref = this.getRoomRef(roomId);
+                const snap = await getDoc(ref);
+                if (!snap.exists()) return { ok: false, reason: 'その合言葉の部屋が見つかりません' };
+                const data = snap.data();
+                this.roomId = roomId;
+                this.role = 'guest';
+                await updateDoc(ref, {
+                    status: 'playing',
+                    guestId: this.user.uid,
+                    updatedAt: Date.now()
+                });
+                this.listenRoom(roomId);
+                return { ok: true, data };
+            },
+
+            listenRoom(roomId) {
+                if (this.unsubscribe) this.unsubscribe();
+                const ref = this.getRoomRef(roomId);
+                this.unsubscribe = onSnapshot(ref, (snap) => {
+                    if (!snap.exists()) return;
+                    if (typeof window.onOnlineRoomUpdate === 'function') {
+                        window.onOnlineRoomUpdate(snap.data());
+                    }
+                }, (err) => {
+                    console.error("Room snapshot error:", err);
+                });
+            },
+
+            async sendState(patch) {
+                if (!this.ready || !this.user || !this.roomId) return;
+                try {
+                    const ref = this.getRoomRef(this.roomId);
+                    await updateDoc(ref, { ...patch, updatedAt: Date.now() });
+                } catch (e) {
+                    console.error("Send state error:", e);
+                }
+            },
+
+            leave() {
+                if (this.unsubscribe) {
+                    this.unsubscribe();
+                    this.unsubscribe = null;
+                }
+                this.roomId = null;
+                this.role = null;
+            }
+        };
+    </script>
+
+    <script>
+        /* =========================================================
+           上海パズル対戦 - マウス反応100%保証・完全発声エンジン
+           ========================================================= */
+
+        const SERVICE_SHOT_SECONDS = 30;
+
+        // 牌の種類定義（34種 × 4枚 = 136枚）
+        const TILE_TYPES = [
+            // 萬子 (1-9)
+            { suit: 'man', val: 1, num: '一', matchKey: 'man-1' },
+            { suit: 'man', val: 2, num: '二', matchKey: 'man-2' },
+            { suit: 'man', val: 3, num: '三', matchKey: 'man-3' },
+            { suit: 'man', val: 4, num: '四', matchKey: 'man-4' },
+            { suit: 'man', val: 5, num: '五', matchKey: 'man-5' },
+            { suit: 'man', val: 6, num: '六', matchKey: 'man-6' },
+            { suit: 'man', val: 7, num: '七', matchKey: 'man-7' },
+            { suit: 'man', val: 8, num: '八', matchKey: 'man-8' },
+            { suit: 'man', val: 9, num: '九', matchKey: 'man-9' },
+            // 筒子 (1-9)
+            { suit: 'pin', val: 1, matchKey: 'pin-1' },
+            { suit: 'pin', val: 2, matchKey: 'pin-2' },
+            { suit: 'pin', val: 3, matchKey: 'pin-3' },
+            { suit: 'pin', val: 4, matchKey: 'pin-4' },
+            { suit: 'pin', val: 5, matchKey: 'pin-5' },
+            { suit: 'pin', val: 6, matchKey: 'pin-6' },
+            { suit: 'pin', val: 7, matchKey: 'pin-7' },
+            { suit: 'pin', val: 8, matchKey: 'pin-8' },
+            { suit: 'pin', val: 9, matchKey: 'pin-9' },
+            // 索子 (1-9)
+            { suit: 'sou', val: 1, matchKey: 'sou-1' },
+            { suit: 'sou', val: 2, matchKey: 'sou-2' },
+            { suit: 'sou', val: 3, matchKey: 'sou-3' },
+            { suit: 'sou', val: 4, matchKey: 'sou-4' },
+            { suit: 'sou', val: 5, matchKey: 'sou-5' },
+            { suit: 'sou', val: 6, matchKey: 'sou-6' },
+            { suit: 'sou', val: 7, matchKey: 'sou-7' },
+            { suit: 'sou', val: 8, matchKey: 'sou-8' },
+            { suit: 'sou', val: 9, matchKey: 'sou-9' },
+            // 風牌・三元牌
+            { suit: 'wind', val: 1, label: '東', matchKey: 'wind-1' },
+            { suit: 'wind', val: 2, label: '南', matchKey: 'wind-2' },
+            { suit: 'wind', val: 3, label: '西', matchKey: 'wind-3' },
+            { suit: 'wind', val: 4, label: '北', matchKey: 'wind-4' },
+            { suit: 'dragon-white', val: 1, label: '白', matchKey: 'dragon-white' },
+            { suit: 'dragon-green', val: 2, label: '發', matchKey: 'dragon-green' },
+            { suit: 'dragon-red', val: 3, label: '中', matchKey: 'dragon-red' }
+        ];
+
+        const SHAPE_NAMES = [
+            "末広・富士山型",
+            "大阪城・天守閣型",
+            "要塞・ダイヤモンド陣",
+            "双龍・ツインドラゴン"
+        ];
+
+        // ゲーム状態変数
+        let playerTiles = [];
+        let pcTiles = [];
+        let selectedTile = null;
+        let selectedTileP2 = null;
+
+        let p1Mode = "mouse"; // "mouse" | "gamepad"
+        let p2Mode = "ai";    // "ai" | "gamepad" | "online"
+        let pcLevel = 10;
+        let lastHostBlindSeq = 0;
+        let lastGuestBlindSeq = 0;
+        let onlineStarted = false;
+        let vcPeer = null;
+        let vcLocalStream = null;
+        let vcMuted = false;
+        let vcStarted = false;
+        let vcAppliedOffer = null;
+        let vcAppliedAnswer = null;
+        let vcAddedHostCandidates = 0;
+        let vcAddedGuestCandidates = 0;
+        let score = 0;
+        let carriedOverScore = 0;
+        let pcScore = 0;
+        let handTimeout = SERVICE_SHOT_SECONDS;
+        let pcHandTimeout = SERVICE_SHOT_SECONDS;
+        let playerBlindSeconds = 0;
+        let pcBlindSeconds = 0;
+
+        let isGameOver = false;
+        let isGamePaused = false;
+        let isStalemateWaiting = false;
+        let isStalemateWaitingP2 = false;
+        let isMuted = false;
+
+        let timerInterval = null;
+        let pcAiTimeoutId = null;
+        let stalemateTimerId = null;
+        let stalemateTimerIdP2 = null;
+        let currentShapeIndex = 0;
+        let userZoomMultiplier = 0.8;
+
+        // 仮想ポインター座標（コントローラー用）
+        let ptrX1 = 300, ptrY1 = 260;
+        let ptrX2 = 300, ptrY2 = 260;
+        let padLoopId = null;
+
+        // 音声＆効果音
+        let audioCtx = null;
+        let selectedVoice = null;
+
+        function loadVoicesSystem() {
+            if (!('speechSynthesis' in window)) return;
+            const voices = window.speechSynthesis.getVoices();
+            selectedVoice = voices.find(v => v.lang.includes('ja') && (v.name.includes('Nanami') || v.name.includes('Google') || v.name.includes('Kyoko'))) 
+                         || voices.find(v => v.lang.includes('ja')) 
+                         || null;
+        }
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.onvoiceschanged = loadVoicesSystem;
+        }
+
+        function speakOsaka(text, isUrgent = false) {
+            const logEl = document.getElementById('pc-log-text');
+            if (logEl) logEl.textContent = `「${text}」`;
+            if (isMuted || !('speechSynthesis' in window)) return;
+
+            try {
+                if (isUrgent) window.speechSynthesis.cancel();
+                const uttr = new SpeechSynthesisUtterance(text);
+                uttr.lang = 'ja-JP';
+                if (selectedVoice) uttr.voice = selectedVoice;
+                uttr.rate = 1.18;
+                uttr.pitch = 1.15;
+                window.speechSynthesis.speak(uttr);
+            } catch (e) {}
+        }
+
+        function playTone(freq, type = 'sine', duration = 0.08, vol = 0.15) {
+            if (isMuted || !audioCtx) return;
+            try {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = type;
+                osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+                gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + duration);
+            } catch (e) {}
+        }
+
+        function playClickSound() { playTone(680, 'triangle', 0.06, 0.18); }
+        function playMatchSound() {
+            playTone(587.33, 'sine', 0.1, 0.2);
+            setTimeout(() => playTone(880, 'sine', 0.16, 0.22), 60);
+        }
+        // 2Pが牌を消した時の目立つ専用効果音（パンチの効いた和音＋高音ベル）
+        function playP2MatchSound() {
+            playTone(330, 'square', 0.12, 0.18);
+            playTone(659.25, 'triangle', 0.16, 0.28);
+            setTimeout(() => {
+                playTone(987.77, 'sine', 0.18, 0.30);
+                playTone(1318.51, 'triangle', 0.24, 0.32);
+            }, 65);
+            setTimeout(() => {
+                playTone(1567.98, 'sine', 0.22, 0.28);
+            }, 130);
+        }
+        function playErrorSound() { playTone(190, 'sawtooth', 0.14, 0.15); }
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            loadVoicesSystem();
+        }
+
+        function shuffleArray(arr) {
+            for (let i = arr.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [arr[i], arr[j]] = [arr[j], arr[i]];
+            }
+            return arr;
+        }
+
+        // 136枚の3D座標（4種類の全く異なる陣形）を生成
+        function buildLayoutCoordinates(shapeIdx) {
+            const coords = [];
+            const addLayer = (z, xMin, xMax, yMin, yMax, stepX = 1, stepY = 1) => {
+                for (let y = yMin; y <= yMax + 0.01; y += stepY) {
+                    for (let x = xMin; x <= xMax + 0.01; x += stepX) {
+                        if (coords.length < 136) {
+                            coords.push({ x: Number(x.toFixed(2)), y: Number(y.toFixed(2)), z });
+                        }
+                    }
+                }
+            };
+
+            const type = shapeIdx % 4;
+            if (type === 0) {
+                // ① 末広・富士山型（中央に向かって高くそびえる王道ピラミッド：計136枚）
+                addLayer(0, 0.5, 8.5, 0.5, 6.5, 1, 1); // 9 * 7 = 63
+                addLayer(1, 1.5, 7.5, 1.5, 5.5, 1, 1); // 7 * 5 = 35 (計98)
+                addLayer(2, 2.5, 6.5, 2.0, 5.0, 1, 1); // 5 * 4 = 20 (計118)
+                addLayer(3, 3.0, 6.0, 2.5, 4.5, 1, 1); // 4 * 3 = 12 (計130)
+                addLayer(4, 3.5, 5.5, 3.0, 4.0, 1, 1); // 3 * 2 = 6  (計136)
+            } else if (type === 1) {
+                // ② 大阪城・天守閣型（横長ワイドな土台と左右の張り出し翼：計136枚）
+                addLayer(0, 0.0, 9.0, 0.5, 6.5, 1, 1); // 10 * 7 = 70
+                addLayer(1, 1.5, 7.5, 1.5, 5.5, 1, 1); // 7 * 5 = 35 (計105)
+                addLayer(2, 2.5, 6.5, 2.0, 5.0, 1, 1); // 5 * 4 = 20 (計125)
+                addLayer(3, 3.5, 5.5, 2.5, 4.5, 1, 1); // 3 * 3 = 9  (計134)
+                addLayer(4, 4.0, 5.0, 3.5, 3.5, 1, 1); // 2 * 1 = 2  (計136)
+            } else if (type === 2) {
+                // ③ 要塞・ダイヤモンド陣（上下左右が尖ったひし形フォーメーション：計136枚）
+                // z=0: ひし形ベース (52枚)
+                addLayer(0, 4.0, 5.0, 0.0, 0.0); // 2
+                addLayer(0, 2.5, 6.5, 1.0, 1.0); // 5
+                addLayer(0, 1.5, 7.5, 2.0, 2.0); // 7
+                addLayer(0, 0.5, 8.5, 3.0, 3.0); // 9
+                addLayer(0, 0.5, 8.5, 4.0, 4.0); // 9
+                addLayer(0, 1.5, 7.5, 5.0, 5.0); // 7
+                addLayer(0, 2.5, 6.5, 6.0, 6.0); // 5
+                addLayer(0, 1.0, 8.0, 7.0, 7.0); // 8 -> 計52
+                // z=1: 中段ひし形 (40枚)
+                addLayer(1, 3.5, 5.5, 1.0, 1.0); // 3
+                addLayer(1, 2.5, 6.5, 2.0, 2.0); // 5
+                addLayer(1, 1.5, 7.5, 3.0, 3.0); // 7
+                addLayer(1, 1.5, 7.5, 4.0, 4.0); // 7
+                addLayer(1, 2.5, 6.5, 5.0, 5.0); // 5
+                addLayer(1, 3.5, 5.5, 6.0, 6.0); // 3
+                addLayer(1, 2.0, 7.0, 0.5, 0.5, 1, 1); // 6
+                addLayer(1, 3.0, 6.0, 6.5, 6.5, 1, 1); // 4 -> 計92
+                // z=2: 上段ひし形 (26枚)
+                addLayer(2, 3.5, 5.5, 2.0, 2.0); // 3
+                addLayer(2, 2.5, 6.5, 3.0, 3.0); // 5
+                addLayer(2, 2.5, 6.5, 4.0, 4.0); // 5
+                addLayer(2, 3.5, 5.5, 5.0, 5.0); // 3
+                addLayer(2, 2.0, 7.0, 2.5, 2.5, 1, 1); // 6
+                addLayer(2, 3.0, 6.0, 4.5, 4.5, 1, 1); // 4 -> 計118
+                // z=3: 高台コア (12枚)
+                addLayer(3, 3.0, 6.0, 2.5, 4.5, 1, 1); // 4 * 3 = 12 -> 計130
+                // z=4: 頂上 (6枚)
+                addLayer(4, 3.5, 5.5, 3.0, 4.0, 1, 1); // 3 * 2 = 6 -> 計136
+            } else {
+                // ④ 双龍・ツインドラゴン（左右に2つの高い塔が並ぶ双子山陣形：計136枚）
+                // z=0: 左右2つの土台＋中央ブリッジ (58枚)
+                addLayer(0, 0.0, 3.0, 0.5, 6.5, 1, 1); // 左土台 4 * 7 = 28
+                addLayer(0, 6.0, 9.0, 0.5, 6.5, 1, 1); // 右土台 4 * 7 = 28
+                addLayer(0, 4.0, 5.0, 3.5, 3.5, 1, 1); // 中央橋 2 * 1 = 2 -> 計58
+                // z=1: 左右の塔 2層目 (40枚)
+                addLayer(1, 0.5, 3.5, 1.5, 5.5, 1, 1); // 左 4 * 5 = 20
+                addLayer(1, 5.5, 8.5, 1.5, 5.5, 1, 1); // 右 4 * 5 = 20 -> 計98
+                // z=2: 左右の塔 3層目 (24枚)
+                addLayer(2, 1.0, 3.0, 2.0, 5.0, 1, 1); // 左 3 * 4 = 12
+                addLayer(2, 6.0, 8.0, 2.0, 5.0, 1, 1); // 右 3 * 4 = 12 -> 計122
+                // z=3: 左右の塔 4層目 (12枚)
+                addLayer(3, 1.5, 2.5, 2.5, 4.5, 1, 1); // 左 2 * 3 = 6
+                addLayer(3, 6.5, 7.5, 2.5, 4.5, 1, 1); // 右 2 * 3 = 6 -> 計134
+                // z=4: 双龍の頂点 (2枚)
+                coords.push({ x: 2.0, y: 3.5, z: 4 });
+                coords.push({ x: 7.0, y: 3.5, z: 4 });
+            }
+            return coords.slice(0, 136);
+        }
+
+        // 牌が選択可能（ブロックされていない）か判定
+        function isTileFree(tile, allTiles) {
+            if (tile.removed) return false;
+            let hasLeft = false;
+            let hasRight = false;
+
+            for (let i = 0; i < allTiles.length; i++) {
+                const other = allTiles[i];
+                if (other.removed || other.id === tile.id) continue;
+
+                const dx = Math.abs(other.x - tile.x);
+                const dy = Math.abs(other.y - tile.y);
+
+                // 真上に牌が重なっている場合
+                if (other.z > tile.z && dx < 0.85 && dy < 0.85) {
+                    return false;
+                }
+
+                // 同じ段の左右に隣接している場合
+                if (other.z === tile.z && dy < 0.85) {
+                    if (other.x < tile.x && dx >= 0.85 && dx <= 1.15) hasLeft = true;
+                    if (other.x > tile.x && dx >= 0.85 && dx <= 1.15) hasRight = true;
+                }
+            }
+            return !(hasLeft && hasRight);
+        }
+
+        function updateBlockStates(side) {
+            const list = (side === 'player') ? playerTiles : pcTiles;
+            for (let i = 0; i < list.length; i++) {
+                list[i].isBlocked = !isTileFree(list[i], list);
+            }
+        }
+
+        function findAvailablePairs(list) {
+            const freeTiles = list.filter(t => !t.removed && !t.isBlocked);
+            const pairs = [];
+            for (let i = 0; i < freeTiles.length; i++) {
+                for (let j = i + 1; j < freeTiles.length; j++) {
+                    if (freeTiles[i].type.matchKey === freeTiles[j].type.matchKey) {
+                        pairs.push([freeTiles[i], freeTiles[j]]);
+                    }
+                }
+            }
+            return pairs;
+        }
+
+        function checkBoardHasPairs(list) {
+            list.forEach(t => t.isBlocked = !isTileFree(t, list));
+            return findAvailablePairs(list).length > 0;
+        }
+
+        // 牌の絵柄HTML生成
+        function getTileContentHtml(tile) {
+            const type = tile.type;
+            if (type.suit === 'wind') return `<span class="text-[#111827] text-[2.85rem] leading-none drop-shadow-sm font-black massive-kanji">${type.label}</span>`;
+            if (type.suit === 'dragon-red') return `<span class="text-[#b91c1c] text-[3rem] leading-none drop-shadow-sm font-black massive-kanji">${type.label}</span>`;
+            if (type.suit === 'dragon-green') return `<span class="text-[#15803d] text-[3rem] leading-none drop-shadow-sm font-black massive-kanji">${type.label}</span>`;
+            if (type.suit === 'dragon-white') return `<div class="tile-inner-haku"></div>`;
+            if (type.suit === 'man') {
+                return `<div class="flex flex-col items-center justify-center scale-105 leading-none font-serif select-none"><span class="text-[#090909] text-[28px] tracking-tighter drop-shadow-sm font-black massive-kanji">${type.num}</span><span class="text-[#b91c1c] text-[16px] font-black mt-0.5 tracking-normal massive-kanji">萬</span></div>`;
+            }
+            if (type.suit === 'pin') {
+                if (type.val === 1) return `<div class="w-10 h-10 rounded-full border border-stone-300 flex items-center justify-center text-[23px] bg-gradient-to-br from-rose-500 to-red-600 text-white shadow-sm font-bold relative"><span class="absolute inset-1.5 border border-dashed border-white/50 rounded-full"></span>🌸</div>`;
+                let innerHtml = '';
+                if (type.val === 2) { innerHtml = `<div class="pin-row"><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot"></div></div>`; }
+                else if (type.val === 3) { innerHtml = `<div class="pin-row" style="justify-content: flex-start; padding-left:5px;"><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot red"></div></div><div class="pin-row" style="justify-content: flex-end; padding-right:5px;"><div class="pin-dot"></div></div>`; }
+                else if (type.val === 4) { innerHtml = `<div class="pin-row"><div class="pin-dot red"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot"></div><div class="pin-dot red"></div></div>`; }
+                else if (type.val === 5) { innerHtml = `<div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot red"></div></div><div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div>`; }
+                else if (type.val === 6) { innerHtml = `<div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot red"></div><div class="pin-dot red"></div></div><div class="pin-row"><div class="pin-dot red"></div><div class="pin-dot red"></div></div>`; }
+                else if (type.val === 7) { innerHtml = `<div class="pin-row" style="gap:3px; transform:translateY(-2px);"><div class="pin-dot" style="transform:translateX(-2px) translateY(-2px);"></div><div class="pin-dot" style="transform:translateY(1px);"></div><div class="pin-dot" style="transform:translateX(2px) translateY(4px);"></div></div><div class="pin-row" style="margin-top:3px;"><div class="pin-dot red"></div><div class="pin-dot red"></div></div><div class="pin-row"><div class="pin-dot red"></div><div class="pin-dot red"></div></div>`; }
+                else if (type.val === 8) { innerHtml = `<div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div></div>`; }
+                else if (type.val === 9) { innerHtml = `<div class="pin-row"><div class="pin-dot"></div><div class="pin-dot"></div><div class="pin-dot"></div></div><div class="pin-row"><div class="pin-dot red"></div><div class="pin-dot red"></div><div class="pin-dot red"></div></div><div class="pin-row"><div class="pin-dot green" style="background-color:#15803d;"></div><div class="pin-dot green" style="background-color:#15803d;"></div><div class="pin-dot green" style="background-color:#15803d;"></div></div>`; }
+                return `<div class="pin-layout-container">${innerHtml}</div>`;
+            }
+            if (type.suit === 'sou') {
+                if (type.val === 1) return `<span class="text-4xl filter drop-shadow-sm scale-125 leading-none">🦚</span>`;
+                let innerHtml = '';
+                if (type.val === 2) { innerHtml = `<div class="sou-row"><div class="sou-stick"></div></div><div class="sou-row"><div class="sou-stick"></div></div>`; }
+                else if (type.val === 3) { innerHtml = `<div class="sou-row"><div class="sou-stick red"></div></div><div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div></div>`; }
+                else if (type.val === 4) { innerHtml = `<div class="sou-row"><div class="sou-stick"></div><div class="sou-stick red"></div></div><div class="sou-row"><div class="sou-stick red"></div><div class="sou-stick"></div></div>`; }
+                else if (type.val === 5) { innerHtml = `<div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div></div><div class="sou-row"><div class="sou-stick red short"></div></div><div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div></div>`; }
+                else if (type.val === 6) {
+                    innerHtml = `<div class="sou-row" style="gap:10px;"><div class="sou-stick"></div><div class="sou-stick"></div></div><div class="sou-row" style="gap:10px;"><div class="sou-stick"></div><div class="sou-stick"></div></div><div class="sou-row" style="gap:10px;"><div class="sou-stick red"></div><div class="sou-stick red"></div></div>`;
+                }
+                else if (type.val === 7) { innerHtml = `<div class="sou-row"><div class="sou-stick red short" style="transform:translateY(2px);"></div></div><div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div><div class="sou-stick"></div></div><div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div><div class="sou-stick"></div></div>`; }
+                else if (type.val === 8) {
+                    innerHtml = `<div class="sou-row" style="gap:2.5px; margin-bottom:2px;"><div class="sou-stick"></div><div class="sou-stick" style="transform:rotate(-24deg) translateY(2px); height:17px;"></div><div class="sou-stick" style="transform:rotate(24deg) translateY(2px); height:17px;"></div><div class="sou-stick"></div></div><div class="sou-row" style="gap:2.5px; margin-top:2px;"><div class="sou-stick red"></div><div class="sou-stick red" style="transform:rotate(24deg) translateY(-2px); height:17px;"></div><div class="sou-stick red" style="transform:rotate(-24deg) translateY(-2px); height:17px;"></div><div class="sou-stick red"></div></div>`;
+                }
+                else if (type.val === 9) { innerHtml = `<div class="sou-row"><div class="sou-stick"></div><div class="sou-stick red"></div><div class="sou-stick"></div></div><div class="sou-row"><div class="sou-stick"></div><div class="sou-stick"></div><div class="sou-stick"></div></div><div class="sou-row"><div class="sou-stick blue"></div><div class="sou-stick blue"></div><div class="sou-stick blue"></div></div>`; }
+                return `<div class="sou-layout-container">${innerHtml}</div>`;
+            }
+            return `<span>${type.label}</span>`;
+        }
+
+        function forceRefreshContents(side) {
+            const targetTiles = (side === 'player') ? playerTiles : pcTiles;
+            targetTiles.forEach(tile => {
+                const el = document.getElementById(`tile-${side}-${tile.id}`);
+                if (el) el.innerHTML = `<div class="tile-content-wrapper">${getTileContentHtml(tile)}</div>`;
+            });
+        }
+
+        // 2D平面オフセットで重なり段数（Z）の立体感を再現（拡大時でもヒットボックスが100%一致）
+        function renderBoard(side) {
+            const list = (side === 'player') ? playerTiles : pcTiles;
+            const isBlinded = (side === 'player') ? (playerBlindSeconds > 0) : (pcBlindSeconds > 0);
+
+            for (let i = 0; i < list.length; i++) {
+                const tile = list[i];
+                const el = document.getElementById(`tile-${side}-${tile.id}`);
+                if (!el) continue;
+
+                if (tile.removed) {
+                    el.style.display = 'none';
+                    el.style.pointerEvents = 'none';
+                    continue;
+                }
+
+                el.style.display = 'flex';
+                el.style.pointerEvents = 'auto';
+
+                // z段数に応じた右上方への立体オフセット
+                const zOffsetX = tile.z * 6;
+                const zOffsetY = -tile.z * 6;
+                const liftY = tile.selected ? -8 : 0;
+                const scaleTile = tile.selected ? 1.05 : 1.0;
+
+                el.style.transform = `translate(${zOffsetX}px, ${zOffsetY + liftY}px) scale(${scaleTile})`;
+                el.style.zIndex = (tile.z * 1000) + Math.floor(tile.y * 10) + Math.floor(tile.x) + (tile.selected ? 500 : 0);
+
+                el.classList.toggle('blocked', tile.isBlocked);
+                el.classList.toggle('selected', side === 'player' && tile.selected);
+                el.classList.toggle('selected-p2', side === 'pc' && tile.selected);
+                el.classList.toggle('hint-highlight', tile.hintHighlight);
+                el.classList.toggle('pc-target', tile.pcTarget);
+
+                // 目隠し攻撃中は牌の絵柄を伏せる（クリック自体は可能）
+                const wrapper = el.querySelector('.tile-content-wrapper');
+                if (wrapper) {
+                    wrapper.style.opacity = isBlinded ? '0.06' : '1';
+                }
+            }
+        }
+
+        // 拡大表示しても破綻しないレスポンシブ＆ズームリサイズ処理
+        function resizeBoards() {
+            ['board-container-player', 'board-container-pc'].forEach((cId, idx) => {
+                const container = document.getElementById(cId);
+                const board = document.getElementById(idx === 0 ? 'game-board' : 'pc-game-board');
+                if (!container || !board) return;
+
+                const baseScale = Math.min(container.clientWidth / 740, 0.92);
+                const finalScale = baseScale * userZoomMultiplier;
+
+                board.style.transform = `translate(-50%, -50%) scale(${finalScale})`;
+                container.style.height = `${Math.max(360, 720 * finalScale)}px`;
+            });
+            const zoomLabel = document.getElementById('zoom-level-label');
+            if (zoomLabel) zoomLabel.textContent = `${Math.round(userZoomMultiplier * 100)}%`;
+        }
+
+        function setupInitialDOMPool(side) {
+            const boardId = (side === 'player') ? 'game-board' : 'pc-game-board';
+            const board = document.getElementById(boardId);
+            if (!board) return;
+
+            const oldTiles = board.querySelectorAll('.tile');
+            oldTiles.forEach(t => t.remove());
+
+            const targetTiles = (side === 'player') ? playerTiles : pcTiles;
+            targetTiles.forEach(tile => {
+                const el = document.createElement('div');
+                el.className = 'tile';
+                el.id = `tile-${side}-${tile.id}`;
+                el.setAttribute('data-id', tile.id);
+                el.setAttribute('draggable', 'false');
+
+                const tileWidth = 70;
+                const tileHeight = 92;
+                const left = 390 + (tile.x - 4.5) * tileWidth - 34;
+                const top = 390 + (tile.y - 3.5) * tileHeight - 45;
+
+                el.style.left = `${left}px`;
+                el.style.top = `${top}px`;
+                el.style.zIndex = (tile.z * 1000) + Math.floor(tile.y * 10) + Math.floor(tile.x);
+                board.appendChild(el);
+            });
+        }
+
+        function showFloatText(side, tile, text) {
+            const board = document.getElementById(side === 'player' ? 'game-board' : 'pc-game-board');
+            if (!board) return;
+            const fx = document.createElement('div');
+            fx.className = 'float-fx';
+            fx.textContent = text;
+            const left = 390 + (tile.x - 4.5) * 70;
+            const top = 390 + (tile.y - 3.5) * 92 - (tile.z * 6);
+            fx.style.left = `${left}px`;
+            fx.style.top = `${top}px`;
+            board.appendChild(fx);
+            setTimeout(() => fx.remove(), 750);
+        }
+
+        function updateCounts() {
+            const p1Rem = playerTiles.filter(t => !t.removed).length;
+            const p2Rem = pcTiles.filter(t => !t.removed).length;
+            const p1Cleared = 136 - p1Rem;
+            const p2Cleared = 136 - p2Rem;
+
+            document.getElementById('player-remain').textContent = p1Rem;
+            document.getElementById('pc-remain').textContent = p2Rem;
+            document.getElementById('p1-cleared-text').textContent = `残${p1Rem}枚 (消${p1Cleared})`;
+            document.getElementById('p2-cleared-text').textContent = `残${p2Rem}枚 (消${p2Cleared})`;
+            document.getElementById('score').textContent = score;
+            document.getElementById('pc-score').textContent = pcScore;
+
+            const p1Pairs = findAvailablePairs(playerTiles).length;
+            const p2Pairs = findAvailablePairs(pcTiles).length;
+            document.getElementById('p1-pairs-count').textContent = p1Pairs;
+            document.getElementById('p2-pairs-count').textContent = p2Pairs;
+
+            // 戦況ゲージ＆ワンコ位置更新
+            const diff = p1Cleared - p2Cleared;
+            const ratio = Math.max(10, Math.min(90, 50 + diff * 1.2));
+            document.getElementById('gauge-p1').style.width = `${ratio}%`;
+            document.getElementById('gauge-p2').style.width = `${100 - ratio}%`;
+            document.getElementById('wanko-marker').style.left = `${ratio}%`;
+
+            // 勝敗チェック
+            if (!isGameOver) {
+                if (p1Rem === 0) {
+                    endGame('player');
+                } else if (p2Rem === 0) {
+                    endGame('pc');
+                }
+            }
+        }
+
+        function updateItemButtons() {
+            const p1Btns = ['item-hint-p1', 'item-blind-p1', 'item-shuffle-p1', 'item-clear4-p1'];
+            p1Btns.forEach(id => {
+                const btn = document.getElementById(id);
+                if (btn) btn.disabled = (score < 10 || isGameOver);
+            });
+            const p2Btns = ['item-hint-p2', 'item-blind-p2', 'item-shuffle-p2', 'item-clear4-p2'];
+            p2Btns.forEach(id => {
+                const btn = document.getElementById(id);
+                if (btn) btn.disabled = (pcScore < 10 || isGameOver);
+            });
+        }
+
+        function showStatus(msg) {
+            const el = document.getElementById('status-banner');
+            if (!el) return;
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            clearTimeout(el._hideTimer);
+            el._hideTimer = setTimeout(() => el.classList.add('hidden'), 2200);
+        }
+
+        function hideStatus() {
+            const el = document.getElementById('status-banner');
+            if (el) el.classList.add('hidden');
+        }
+
+        // オンライン同期用プレースホルダー（Firebase接続時に動作）
+        function syncMyOnlineState() {
+            if (p2Mode !== 'online' || !window.OnlineMatch || !window.OnlineMatch.roomId) return;
+            const myRem = playerTiles.filter(t => !t.removed).length;
+            if (window.OnlineMatch.role === 'host') {
+                window.OnlineMatch.sendState({ hostScore: score, hostRemain: myRem });
+            } else {
+                window.OnlineMatch.sendState({ guestScore: score, guestRemain: myRem });
+            }
+        }
+
+        // 1P 牌クリック（pointerdownで即応）
+        function handleTileClick(tile) {
+            if (isGameOver || isGamePaused) return;
+            initAudio();
+
+            // 最新のブロック状態を再確認
+            tile.isBlocked = !isTileFree(tile, playerTiles);
+            if (tile.isBlocked) {
+                playErrorSound();
+                showStatus("その牌は左右か上が塞がってるで！");
+                return;
+            }
+
+            playClickSound();
+            handTimeout = SERVICE_SHOT_SECONDS;
+            document.getElementById('timer').textContent = SERVICE_SHOT_SECONDS;
+
+            if (!selectedTile) {
+                selectedTile = tile;
+                tile.selected = true;
+                renderBoard('player');
+                return;
+            }
+
+            if (selectedTile.id === tile.id) {
+                selectedTile.selected = false;
+                selectedTile = null;
+                renderBoard('player');
+                return;
+            }
+
+            if (selectedTile.type.matchKey === tile.type.matchKey) {
+                // ペア成立！
+                playMatchSound();
+                selectedTile.selected = false;
+                selectedTile.removed = true;
+                selectedTile.hintHighlight = false;
+                tile.removed = true;
+                tile.hintHighlight = false;
+
+                score += 2;
+                showFloatText('player', tile, '+2 Pt!');
+                selectedTile = null;
+
+                updateBlockStates('player');
+                renderBoard('player');
+                updateCounts();
+                updateItemButtons();
+                syncMyOnlineState();
+
+                if (!isGameOver && findAvailablePairs(playerTiles).length === 0) {
+                    triggerStalemate('player');
+                }
+            } else {
+                // 不一致なら選択を新しい牌へスムーズに切り替え
+                selectedTile.selected = false;
+                selectedTile = tile;
+                tile.selected = true;
+                renderBoard('player');
+            }
+        }
+
+        // 2P 牌クリック
+        function handleTileClickP2(tile) {
+            if (isGameOver || isGamePaused) return;
+            initAudio();
+
+            tile.isBlocked = !isTileFree(tile, pcTiles);
+            if (tile.isBlocked) {
+                playErrorSound();
+                return;
+            }
+
+            playClickSound();
+            pcHandTimeout = SERVICE_SHOT_SECONDS;
+            document.getElementById('pc-timer').textContent = SERVICE_SHOT_SECONDS;
+
+            if (!selectedTileP2) {
+                selectedTileP2 = tile;
+                tile.selected = true;
+                renderBoard('pc');
+                return;
+            }
+
+            if (selectedTileP2.id === tile.id) {
+                selectedTileP2.selected = false;
+                selectedTileP2 = null;
+                renderBoard('pc');
+                return;
+            }
+
+            if (selectedTileP2.type.matchKey === tile.type.matchKey) {
+                playP2MatchSound();
+                selectedTileP2.selected = false;
+                selectedTileP2.removed = true;
+                selectedTileP2.hintHighlight = false;
+                tile.removed = true;
+                tile.hintHighlight = false;
+
+                pcScore += 2;
+                showFloatText('pc', tile, '+2 Pt!');
+                selectedTileP2 = null;
+
+                updateBlockStates('pc');
+                renderBoard('pc');
+                updateCounts();
+                updateItemButtons();
+
+                if (!isGameOver && findAvailablePairs(pcTiles).length === 0) {
+                    triggerStalemate('pc');
+                }
+            } else {
+                selectedTileP2.selected = false;
+                selectedTileP2 = tile;
+                tile.selected = true;
+                renderBoard('pc');
+            }
+        }
+
+        // 手づまり処理とシャッフル
+        function reshuffleRemainingTiles(side) {
+            const list = (side === 'player') ? playerTiles : pcTiles;
+            const active = list.filter(t => !t.removed);
+            if (active.length === 0) return;
+
+            let types = active.map(t => t.type);
+            let attempts = 0;
+            do {
+                shuffleArray(types);
+                active.forEach((t, idx) => {
+                    t.type = types[idx];
+                    t.selected = false;
+                    t.hintHighlight = false;
+                });
+                attempts++;
+            } while (!checkBoardHasPairs(list) && attempts < 150);
+
+            if (side === 'player') {
+                selectedTile = null;
+                clearInterval(stalemateTimerId);
+                isStalemateWaiting = false;
+                document.getElementById('player-stalemate-overlay').classList.add('hidden');
+            } else {
+                selectedTileP2 = null;
+                clearInterval(stalemateTimerIdP2);
+                isStalemateWaitingP2 = false;
+                document.getElementById('pc-stalemate-overlay').classList.add('hidden');
+            }
+
+            forceRefreshContents(side);
+            updateBlockStates(side);
+            renderBoard(side);
+            updateCounts();
+
+            if (!isGameOver && findAvailablePairs(list).length === 0) {
+                triggerStalemate(side);
+            }
+        }
+
+        function triggerStalemate(side) {
+            const list = (side === 'player') ? playerTiles : pcTiles;
+            const active = list.filter(t => !t.removed);
+            if (active.length === 0) return;
+
+            const isFinal2 = (active.length === 2);
+
+            if (side === 'player') {
+                if (isStalemateWaiting) return;
+                isStalemateWaiting = true;
+                const overlay = document.getElementById('player-stalemate-overlay');
+                const titleEl = document.getElementById('stalemate-title-p1');
+                const descEl = document.getElementById('stalemate-desc-p1');
+                overlay.classList.remove('hidden');
+
+                if (isFinal2) {
+                    let sec = 15;
+                    titleEl.textContent = "🚨 ラスト2枚が手づまり！";
+                    descEl.innerHTML = `「💣 4枚消去 (10Pt)」で即消しするか、<span id="final2-cd-p1" class="text-amber-300 font-black">${sec}</span>秒後に自動消去するで！`;
+                    speakOsaka("ラスト2枚が重なってもうた！4枚消去を使うか、15秒待ったら消えるで！");
+
+                    clearInterval(stalemateTimerId);
+                    stalemateTimerId = setInterval(() => {
+                        if (isGamePaused || isGameOver) return;
+                        sec--;
+                        const cdSpan = document.getElementById('final2-cd-p1');
+                        if (cdSpan) cdSpan.textContent = sec;
+                        if (sec <= 0) {
+                            clearInterval(stalemateTimerId);
+                            overlay.classList.add('hidden');
+                            isStalemateWaiting = false;
+                            playerTiles.filter(t => !t.removed).forEach(t => {
+                                t.removed = true;
+                                t.selected = false;
+                            });
+                            selectedTile = null;
+                            playMatchSound();
+                            renderBoard('player');
+                            updateCounts();
+                        }
+                    }, 1000);
+                } else if (score < 10) {
+                    // ポイント不足（10Pt未満）でアイテムが使えない時は10秒後に無料シャッフル発動
+                    let sec = 10;
+                    titleEl.textContent = "🚨 1P 手づまり発生！（アイテム不足）";
+                    descEl.innerHTML = `ポイント不足のため、<span id="free-shuffle-cd-p1" class="text-amber-300 font-black">${sec}</span>秒後に自動で無料シャッフルするで！`;
+                    speakOsaka("うわっ、手づまりやけどポイントが足りへん！10秒後に無料シャッフルするで！");
+
+                    clearInterval(stalemateTimerId);
+                    stalemateTimerId = setInterval(() => {
+                        if (isGamePaused || isGameOver) return;
+                        sec--;
+                        const cdSpan = document.getElementById('free-shuffle-cd-p1');
+                        if (cdSpan) cdSpan.textContent = sec;
+                        if (sec <= 0) {
+                            clearInterval(stalemateTimerId);
+                            overlay.classList.add('hidden');
+                            isStalemateWaiting = false;
+                            reshuffleRemainingTiles('player');
+                            speakOsaka("救済の無料シャッフル発動や！さあ続けよう！");
+                        }
+                    }, 1000);
+                } else {
+                    titleEl.textContent = "🚨 1P 手づまり発生！";
+                    descEl.textContent = "下のショップ「🔄 総入れ替え (10Pt)」で打開してや！";
+                    speakOsaka("うわっ、1P手づまりやん！ショップの総入れ替えを使うんや！");
+                }
+            } else {
+                if (isStalemateWaitingP2) return;
+                isStalemateWaitingP2 = true;
+                const overlay = document.getElementById('pc-stalemate-overlay');
+                const titleEl = document.getElementById('stalemate-title-p2');
+                const descEl = document.getElementById('stalemate-desc-p2');
+                overlay.classList.remove('hidden');
+
+                if (isFinal2) {
+                    let sec = 15;
+                    titleEl.textContent = "🚨 2P ラスト2枚が手づまり！";
+                    descEl.innerHTML = `「💣 4枚消去 (10Pt)」で即消しするか、<span id="final2-cd-p2" class="text-sky-300 font-black">${sec}</span>秒後に自動消去するで！`;
+
+                    clearInterval(stalemateTimerIdP2);
+                    stalemateTimerIdP2 = setInterval(() => {
+                        if (isGamePaused || isGameOver) return;
+                        sec--;
+                        const cdSpan = document.getElementById('final2-cd-p2');
+                        if (cdSpan) cdSpan.textContent = sec;
+                        if (sec <= 0) {
+                            clearInterval(stalemateTimerIdP2);
+                            overlay.classList.add('hidden');
+                            isStalemateWaitingP2 = false;
+                            pcTiles.filter(t => !t.removed).forEach(t => {
+                                t.removed = true;
+                                t.selected = false;
+                            });
+                            selectedTileP2 = null;
+                            playP2MatchSound();
+                            renderBoard('pc');
+                            updateCounts();
+                        }
+                    }, 1000);
+                } else if (pcScore < 10) {
+                    // 2P側もポイント不足（10Pt未満）の時は10秒後に無料シャッフル発動
+                    let sec = 10;
+                    titleEl.textContent = "🚨 2P 手づまり発生！（アイテム不足）";
+                    descEl.innerHTML = `ポイント不足のため、<span id="free-shuffle-cd-p2" class="text-sky-300 font-black">${sec}</span>秒後に自動で無料シャッフルするで！`;
+
+                    clearInterval(stalemateTimerIdP2);
+                    stalemateTimerIdP2 = setInterval(() => {
+                        if (isGamePaused || isGameOver) return;
+                        sec--;
+                        const cdSpan = document.getElementById('free-shuffle-cd-p2');
+                        if (cdSpan) cdSpan.textContent = sec;
+                        if (sec <= 0) {
+                            clearInterval(stalemateTimerIdP2);
+                            overlay.classList.add('hidden');
+                            isStalemateWaitingP2 = false;
+                            reshuffleRemainingTiles('pc');
+                        }
+                    }, 1000);
+                } else {
+                    titleEl.textContent = "🚨 2P 手づまり発生！";
+                    descEl.textContent = "下のショップ「🔄 総入れ替え (10Pt)」で打開してや！";
+                }
+            }
+        }
+
+        // 戦術ショップアイテム使用
+        function useShopItem(side, itemType) {
+            if (isGameOver || isGamePaused) return;
+            initAudio();
+
+            if (side === 'player') {
+                if (score < 10) return;
+                score -= 10;
+                updateCounts();
+                updateItemButtons();
+
+                if (itemType === 'hint') {
+                    const pairs = findAvailablePairs(playerTiles);
+                    if (pairs.length > 0) {
+                        pairs[0][0].hintHighlight = true;
+                        pairs[0][1].hintHighlight = true;
+                        renderBoard('player');
+                        speakOsaka("ほれ、光ってる牌を取りなはれ！");
+                    }
+                } else if (itemType === 'blind') {
+                    pcBlindSeconds = 10;
+                    document.getElementById('pc-blind-alert').classList.remove('hidden');
+                    document.getElementById('pc-blind-sec').textContent = pcBlindSeconds;
+                    renderBoard('pc');
+                    speakOsaka("うわっ！10秒目隠し攻撃や！前が見えへんがな！", true);
+                    if (p2Mode === 'online' && window.OnlineMatch && window.OnlineMatch.roomId) {
+                        if (window.OnlineMatch.role === 'host') {
+                            window.OnlineMatch.sendState({ guestBlindSeq: Date.now() });
+                        } else {
+                            window.OnlineMatch.sendState({ hostBlindSeq: Date.now() });
+                        }
+                    }
+                } else if (itemType === 'shuffle') {
+                    reshuffleRemainingTiles('player');
+                    speakOsaka("盤面シャッフルや！流れ変えたるで！");
+                } else if (itemType === 'clear4') {
+                    const active = playerTiles.filter(t => !t.removed);
+                    if (active.length <= 4) {
+                        // 残り4枚以下（ラスト2枚手づまり時を含む）はすべて一掃クリア！
+                        active.forEach(t => {
+                            t.removed = true;
+                            t.selected = false;
+                        });
+                        clearInterval(stalemateTimerId);
+                        isStalemateWaiting = false;
+                        document.getElementById('player-stalemate-overlay').classList.add('hidden');
+                    } else {
+                        const pairs = findAvailablePairs(playerTiles);
+                        const toClear = pairs.slice(0, 2);
+                        toClear.forEach(pair => {
+                            pair[0].removed = true;
+                            pair[1].removed = true;
+                            pair[0].selected = false;
+                            pair[1].selected = false;
+                        });
+                    }
+                    if (selectedTile && selectedTile.removed) selectedTile = null;
+                    playMatchSound();
+                    updateBlockStates('player');
+                    renderBoard('player');
+                    updateCounts();
+                    syncMyOnlineState();
+                    speakOsaka("ドカンと一気消しや！気持ちええな！");
+                    if (!isGameOver && findAvailablePairs(playerTiles).length === 0) triggerStalemate('player');
+                }
+            } else {
+                if (pcScore < 10) return;
+                pcScore -= 10;
+                updateCounts();
+                updateItemButtons();
+
+                if (itemType === 'hint') {
+                    const pairs = findAvailablePairs(pcTiles);
+                    if (pairs.length > 0) {
+                        pairs[0][0].hintHighlight = true;
+                        pairs[0][1].hintHighlight = true;
+                        renderBoard('pc');
+                    }
+                } else if (itemType === 'blind') {
+                    playerBlindSeconds = 10;
+                    document.getElementById('player-blind-alert').classList.remove('hidden');
+                    document.getElementById('player-blind-sec').textContent = playerBlindSeconds;
+                    renderBoard('player');
+                    speakOsaka("へへっ、10秒目隠し攻撃くらえ！見えへんやろ〜！", true);
+                } else if (itemType === 'shuffle') {
+                    reshuffleRemainingTiles('pc');
+                    speakOsaka("こっちも総入れ替えで打開するで！");
+                } else if (itemType === 'clear4') {
+                    const active = pcTiles.filter(t => !t.removed);
+                    if (active.length <= 4) {
+                        active.forEach(t => {
+                            t.removed = true;
+                            t.selected = false;
+                        });
+                        clearInterval(stalemateTimerIdP2);
+                        isStalemateWaitingP2 = false;
+                        document.getElementById('pc-stalemate-overlay').classList.add('hidden');
+                    } else {
+                        const pairs = findAvailablePairs(pcTiles);
+                        const toClear = pairs.slice(0, 2);
+                        toClear.forEach(pair => {
+                            pair[0].removed = true;
+                            pair[1].removed = true;
+                            pair[0].selected = false;
+                            pair[1].selected = false;
+                        });
+                    }
+                    if (selectedTileP2 && selectedTileP2.removed) selectedTileP2 = null;
+                    playP2MatchSound();
+                    updateBlockStates('pc');
+                    renderBoard('pc');
+                    updateCounts();
+                    speakOsaka("奥義・4枚爆破や！一気に追い上げるで！", true);
+                    if (!isGameOver && findAvailablePairs(pcTiles).length === 0) triggerStalemate('pc');
+                }
+            }
+        }
+
+        // 大阪弁AIの思考ループ（人間が遊びやすいようにバランス調整済み）
+        function schedulePcAiMove() {
+            clearTimeout(pcAiTimeoutId);
+            if (isGameOver || p2Mode !== 'ai') return;
+
+            // レベル1(最強)〜レベル10(弱め)に応じた思考速度（ゆったりめに調整）
+            const baseDelay = 1750 + (pcLevel * 480);
+            const blindPenalty = pcBlindSeconds > 0 ? 3500 : 0;
+
+            pcAiTimeoutId = setTimeout(() => {
+                if (isGameOver || isGamePaused || p2Mode !== 'ai') {
+                    schedulePcAiMove();
+                    return;
+                }
+
+                if (isStalemateWaitingP2) {
+                    const activeRem = pcTiles.filter(t => !t.removed).length;
+                    if (pcScore >= 10) {
+                        if (activeRem === 2) useShopItem('pc', 'clear4');
+                        else useShopItem('pc', 'shuffle');
+                    }
+                    schedulePcAiMove();
+                    return;
+                }
+
+                // 10Pt以上ある場合、AIが控えめな確率で戦術を使用
+                if (pcScore >= 10 && Math.random() < 0.25) {
+                    if (pcLevel <= 5 && Math.random() < 0.4) {
+                        useShopItem('pc', 'clear4');
+                    } else {
+                        useShopItem('pc', 'blind');
+                    }
+                }
+
+                updateBlockStates('pc');
+                const pairs = findAvailablePairs(pcTiles);
+                if (pairs.length > 0) {
+                    const [t1, t2] = pairs[Math.floor(Math.random() * pairs.length)];
+                    t1.pcTarget = true;
+                    t2.pcTarget = true;
+                    renderBoard('pc');
+
+                    setTimeout(() => {
+                        if (isGameOver || isGamePaused) return;
+                        t1.pcTarget = false;
+                        t2.pcTarget = false;
+                        if (!t1.removed && !t2.removed) {
+                            t1.removed = true;
+                            t2.removed = true;
+                            playP2MatchSound();
+                            pcScore += 2;
+                            pcHandTimeout = SERVICE_SHOT_SECONDS;
+                            document.getElementById('pc-timer').textContent = SERVICE_SHOT_SECONDS;
+                            showFloatText('pc', t2, '+2 Pt!');
+                            updateBlockStates('pc');
+                            renderBoard('pc');
+                            updateCounts();
+                            updateItemButtons();
+
+                            const p1Cleared = 136 - playerTiles.filter(t => !t.removed).length;
+                            const p2Cleared = 136 - pcTiles.filter(t => !t.removed).length;
+                            const isPcWinning = p2Cleared > p1Cleared;
+
+                            if (Math.random() < (isPcWinning ? 0.42 : 0.28)) {
+                                const lines = isPcWinning
+                                    ? [
+                                        "うちかってるでー",
+                                        "うちかってるでー！このまま逃げ切るで！",
+                                        "よっしゃ、ナイスペアや！",
+                                        "ええ調子や、ゆっくりいこか！"
+                                    ]
+                                    : [
+                                        "よっしゃ、ナイスペアや！",
+                                        "ぼちぼち消していくで〜！",
+                                        "まだまだ負けへんで！",
+                                        "ええ調子や、ゆっくりいこか！"
+                                    ];
+                                speakOsaka(lines[Math.floor(Math.random() * lines.length)]);
+                            }
+
+                            if (!isGameOver && findAvailablePairs(pcTiles).length === 0) {
+                                triggerStalemate('pc');
+                            }
+                        }
+                        schedulePcAiMove();
+                    }, 520);
+                } else {
+                    triggerStalemate('pc');
+                    schedulePcAiMove();
+                }
+            }, baseDelay + blindPenalty);
+        }
+
+        // 1秒ごとのカウントダウン＆サービスショットタイマー（30秒）
+        function runStartCountdown() {
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if (isGameOver || isGamePaused) return;
+
+                // 1P サービスショットタイマー（30秒経過で消せるペアが光る）
+                if (!isStalemateWaiting) {
+                    handTimeout--;
+                    if (handTimeout <= 0) {
+                        handTimeout = SERVICE_SHOT_SECONDS;
+                        const pairs = findAvailablePairs(playerTiles);
+                        if (pairs.length > 0) {
+                            pairs[0][0].hintHighlight = true;
+                            pairs[0][1].hintHighlight = true;
+                            renderBoard('player');
+                        }
+                    }
+                    document.getElementById('timer').textContent = handTimeout;
+                }
+
+                // 2P サービスショットタイマー（30秒経過で消せるペアが光る）
+                if (!isStalemateWaitingP2) {
+                    pcHandTimeout--;
+                    if (pcHandTimeout <= 0) {
+                        pcHandTimeout = SERVICE_SHOT_SECONDS;
+                        const pairsP2 = findAvailablePairs(pcTiles);
+                        if (pairsP2.length > 0) {
+                            pairsP2[0][0].hintHighlight = true;
+                            pairsP2[0][1].hintHighlight = true;
+                            renderBoard('pc');
+                        }
+                    }
+                    document.getElementById('pc-timer').textContent = pcHandTimeout;
+                }
+
+                // 目隠し時間減少
+                if (playerBlindSeconds > 0) {
+                    playerBlindSeconds--;
+                    document.getElementById('player-blind-sec').textContent = playerBlindSeconds;
+                    if (playerBlindSeconds <= 0) {
+                        document.getElementById('player-blind-alert').classList.add('hidden');
+                        renderBoard('player');
+                    }
+                }
+                if (pcBlindSeconds > 0) {
+                    pcBlindSeconds--;
+                    document.getElementById('pc-blind-sec').textContent = pcBlindSeconds;
+                    if (pcBlindSeconds <= 0) {
+                        document.getElementById('pc-blind-alert').classList.add('hidden');
+                        renderBoard('pc');
+                    }
+                }
+            }, 1000);
+        }
+
+        function endGame(winner) {
+            isGameOver = true;
+            clearInterval(timerInterval);
+            clearTimeout(pcAiTimeoutId);
+            clearInterval(stalemateTimerId);
+            clearInterval(stalemateTimerIdP2);
+
+            const overlay = document.getElementById('result-overlay');
+            const badge = document.getElementById('result-badge');
+            const msg = document.getElementById('result-message');
+            const detail = document.getElementById('result-detail');
+
+            const p1Rem = playerTiles.filter(t => !t.removed).length;
+            const p2Rem = pcTiles.filter(t => !t.removed).length;
+
+            let levelUpNote = "";
+            let carryOverNote = "";
+
+            if (winner === 'player') {
+                badge.textContent = "YOU WIN!";
+                badge.className = "text-5xl font-black text-amber-300";
+                msg.textContent = "あなたの勝ちや！お見事！";
+
+                // 人間が勝った場合、残っているポイントを次の勝負に持ち越し
+                carriedOverScore = score;
+                carryOverNote = `<div class="mt-2 pt-2 border-t border-emerald-700/80 text-emerald-300 font-black">💰 勝利特典！残りポイント（${carriedOverScore} Pt）を次の勝負に持ち越すで！</div>`;
+
+                // 人間が勝ったらPCの強さレベルを自動で1段階アップ（Lv.10 -> Lv.9 ... -> Lv.1）
+                if (p2Mode === 'ai' && pcLevel > 1) {
+                    const prevLevel = pcLevel;
+                    pcLevel -= 1;
+                    const selectEl = document.getElementById('pc-level-select');
+                    const startSelectEl = document.getElementById('start-pc-level');
+                    if (selectEl) selectEl.value = pcLevel.toString();
+                    if (startSelectEl) startSelectEl.value = pcLevel.toString();
+                    levelUpNote = `<div class="mt-1.5 text-amber-300 font-black">⬆️ PCの強さが Lv.${prevLevel} → Lv.${pcLevel} に自動アップ！</div>`;
+                    speakOsaka(`参りました！あんたの勝ちや！ポイント持ち越しで、次はレベル${pcLevel}にパワーアップして相手したるで！`, true);
+                } else if (p2Mode === 'ai' && pcLevel === 1) {
+                    levelUpNote = `<div class="mt-1.5 text-amber-300 font-black">👑 最強の Lv.1 を撃破！お見事や！</div>`;
+                    speakOsaka("最強のレベル1まで倒すなんて…あんたが真の上海マスターや！", true);
+                } else {
+                    speakOsaka("参りました！あんたの完全勝利や！残りポイントも次の勝負に持ち越しやで！", true);
+                }
+            } else {
+                // 負けた場合は持ち越しポイントをリセット
+                carriedOverScore = 0;
+                badge.textContent = "YOU LOSE...";
+                badge.className = "text-5xl font-black text-sky-400";
+                msg.textContent = "2Pの勝ちや！次は負けへんで！";
+                speakOsaka("うちかってるでー！わての勝ちや！もう一回勝負する？", true);
+            }
+
+            detail.innerHTML = `1P 残り: <strong>${p1Rem}枚</strong> (スコア: ${score}Pt) ／ 2P 残り: <strong>${p2Rem}枚</strong> (スコア: ${pcScore}Pt)${carryOverNote}${levelUpNote}`;
+            overlay.classList.remove('hidden');
+        }
+
+        function initGame() {
+            clearInterval(timerInterval);
+            clearTimeout(pcAiTimeoutId);
+            if (stalemateTimerId) clearInterval(stalemateTimerId);
+            if (stalemateTimerIdP2) clearInterval(stalemateTimerIdP2);
+
+            isStalemateWaiting = false;
+            isStalemateWaitingP2 = false;
+            isGameOver = false;
+            isGamePaused = false;
+
+            document.getElementById('player-stalemate-overlay').classList.add('hidden');
+            document.getElementById('pc-stalemate-overlay').classList.add('hidden');
+            document.getElementById('result-overlay').classList.add('hidden');
+            document.getElementById('pause-overlay').classList.add('hidden');
+            document.getElementById('player-blind-alert').classList.add('hidden');
+            document.getElementById('pc-blind-alert').classList.add('hidden');
+            document.getElementById('virtual-pointer-p1').classList.toggle('hidden', p1Mode !== 'gamepad');
+            document.getElementById('virtual-pointer-p2').classList.toggle('hidden', p2Mode !== 'gamepad');
+            document.getElementById('btn-pause').textContent = "⏸️ ポーズ";
+
+            const colEl = document.getElementById('player-field-column');
+            ptrX1 = colEl ? (colEl.clientWidth / 2) : 300;
+            ptrY1 = 260;
+            ptrX2 = colEl ? (colEl.clientWidth / 2) : 300;
+            ptrY2 = 260;
+
+            handTimeout = SERVICE_SHOT_SECONDS;
+            score = carriedOverScore;
+            pcHandTimeout = SERVICE_SHOT_SECONDS;
+            pcScore = 0;
+            playerBlindSeconds = 0;
+            pcBlindSeconds = 0;
+
+            document.getElementById('timer').textContent = SERVICE_SHOT_SECONDS;
+            document.getElementById('score').textContent = score.toString();
+            document.getElementById('pc-timer').textContent = SERVICE_SHOT_SECONDS;
+            document.getElementById('pc-score').textContent = '0';
+
+            const selectEl = document.getElementById('pc-level-select');
+            if (selectEl) selectEl.value = pcLevel.toString();
+
+            currentShapeIndex = (currentShapeIndex + 1) % SHAPE_NAMES.length;
+            document.getElementById('stage-theme-display').textContent = `🗻 ${SHAPE_NAMES[currentShapeIndex]}`;
+            document.getElementById('player-board-title').textContent = `【1P】の手牌ピラミッド`;
+            document.getElementById('pc-board-title').textContent = p2Mode === 'ai' ? `【2P】のリアルタイム対戦画面` : (p2Mode === 'online' ? `【相手】のリアルタイム戦況` : `【2P (人間)】の手牌ピラミッド`);
+            document.getElementById('pc-log-text').textContent = score > 0
+                ? `「持ち越し ${score}Pt スタートや！負けへんで〜！」`
+                : `「私、本気出すわ！勝負開始や！」`;
+
+            selectedTile = null;
+            selectedTileP2 = null;
+            hideStatus();
+
+            let tilePool = [];
+            TILE_TYPES.forEach(type => {
+                for (let i = 0; i < 4; i++) {
+                    tilePool.push(JSON.parse(JSON.stringify(type)));
+                }
+            });
+
+            const dynamicLayoutCoords = buildLayoutCoordinates(currentShapeIndex);
+            let initAttempts = 0;
+            do {
+                shuffleArray(tilePool);
+                playerTiles = dynamicLayoutCoords.map((pos, index) => ({
+                    id: index,
+                    type: tilePool[index],
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                    removed: false,
+                    selected: false,
+                    hintHighlight: false,
+                    pcTarget: false,
+                    isBlocked: false
+                }));
+                initAttempts++;
+            } while (!checkBoardHasPairs(playerTiles) && initAttempts < 200);
+
+            pcTiles = playerTiles.map(t => ({
+                id: t.id,
+                type: JSON.parse(JSON.stringify(t.type)),
+                x: t.x,
+                y: t.y,
+                z: t.z,
+                removed: false,
+                selected: false,
+                hintHighlight: false,
+                pcTarget: false,
+                isBlocked: false
+            }));
+
+            setupInitialDOMPool('player');
+            setupInitialDOMPool('pc');
+            forceRefreshContents('player');
+            forceRefreshContents('pc');
+            updateBlockStates('player');
+            updateBlockStates('pc');
+            renderBoard('player');
+            renderBoard('pc');
+            updateCounts();
+            updateItemButtons();
+            runStartCountdown();
+            if (p2Mode === 'ai') schedulePcAiMove();
+            setTimeout(resizeBoards, 50);
+        }
+
+        // =========================================================
+        // 重要改良：pointerdown による100%即時反応イベント（ドラッグ・拡大ズレ完全防止）
+        // =========================================================
+        const gameBoardEl = document.getElementById('game-board');
+        gameBoardEl.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 && e.pointerType === 'mouse') return;
+            if (p1Mode === "gamepad" || isGamePaused) return;
+            e.preventDefault();
+            const tileEl = e.target.closest('.tile');
+            if (!tileEl) return;
+            const tileId = parseInt(tileEl.getAttribute('data-id'), 10);
+            const tile = playerTiles.find(t => t.id === tileId);
+            if (tile) handleTileClick(tile);
+        });
+
+        const pcGameBoardEl = document.getElementById('pc-game-board');
+        pcGameBoardEl.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0 && e.pointerType === 'mouse') return;
+            if (p2Mode === "ai" || p2Mode === "gamepad" || isGamePaused) return;
+            e.preventDefault();
+            const tileEl = e.target.closest('.tile');
+            if (!tileEl) return;
+            const tileId = parseInt(tileEl.getAttribute('data-id'), 10);
+            const tile = pcTiles.find(t => t.id === tileId);
+            if (tile) handleTileClickP2(tile);
+        });
+
+        // ズーム拡大・縮小ボタン
+        document.getElementById('btn-zoom-in').addEventListener('click', () => {
+            userZoomMultiplier = Math.min(1.5, Number((userZoomMultiplier + 0.1).toFixed(1)));
+            resizeBoards();
+        });
+        document.getElementById('btn-zoom-out').addEventListener('click', () => {
+            userZoomMultiplier = Math.max(0.5, Number((userZoomMultiplier - 0.1).toFixed(1)));
+            resizeBoards();
+        });
+
+        // 戦術ショップボタンイベント
+        document.getElementById('item-hint-p1').addEventListener('pointerdown', () => useShopItem('player', 'hint'));
+        document.getElementById('item-blind-p1').addEventListener('pointerdown', () => useShopItem('player', 'blind'));
+        document.getElementById('item-shuffle-p1').addEventListener('pointerdown', () => useShopItem('player', 'shuffle'));
+        document.getElementById('item-clear4-p1').addEventListener('pointerdown', () => useShopItem('player', 'clear4'));
+
+        document.getElementById('item-hint-p2').addEventListener('pointerdown', () => useShopItem('pc', 'hint'));
+        document.getElementById('item-blind-p2').addEventListener('pointerdown', () => useShopItem('pc', 'blind'));
+        document.getElementById('item-shuffle-p2').addEventListener('pointerdown', () => useShopItem('pc', 'shuffle'));
+        document.getElementById('item-clear4-p2').addEventListener('pointerdown', () => useShopItem('pc', 'clear4'));
+
+        // スタート画面・コントロールUIイベント
+        document.getElementById('mode-p1-mouse').addEventListener('click', () => {
+            p1Mode = 'mouse';
+            document.getElementById('mode-p1-mouse').className = "p1-mode-btn bg-amber-600 border-2 border-amber-300 rounded-lg py-2 px-3 text-xs font-bold text-white shadow";
+            document.getElementById('mode-p1-pad').className = "p1-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-3 text-xs font-bold text-emerald-200";
+        });
+        document.getElementById('mode-p1-pad').addEventListener('click', () => {
+            p1Mode = 'gamepad';
+            document.getElementById('mode-p1-pad').className = "p1-mode-btn bg-amber-600 border-2 border-amber-300 rounded-lg py-2 px-3 text-xs font-bold text-white shadow";
+            document.getElementById('mode-p1-mouse').className = "p1-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-3 text-xs font-bold text-emerald-200";
+        });
+
+        document.getElementById('mode-p2-ai').addEventListener('click', () => {
+            p2Mode = 'ai';
+            document.getElementById('mode-p2-ai').className = "p2-mode-btn bg-sky-600 border-2 border-sky-300 rounded-lg py-2 px-2 text-xs font-bold text-white shadow";
+            document.getElementById('mode-p2-pad').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('mode-p2-online').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('online-panel').classList.add('hidden');
+            document.getElementById('online-chat-panel').classList.add('hidden');
+        });
+        document.getElementById('mode-p2-pad').addEventListener('click', () => {
+            p2Mode = 'gamepad';
+            document.getElementById('mode-p2-pad').className = "p2-mode-btn bg-sky-600 border-2 border-sky-300 rounded-lg py-2 px-2 text-xs font-bold text-white shadow";
+            document.getElementById('mode-p2-ai').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('mode-p2-online').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('online-panel').classList.add('hidden');
+            document.getElementById('online-chat-panel').classList.add('hidden');
+        });
+        document.getElementById('mode-p2-online').addEventListener('click', () => {
+            p2Mode = 'online';
+            document.getElementById('mode-p2-online').className = "p2-mode-btn bg-sky-600 border-2 border-sky-300 rounded-lg py-2 px-2 text-xs font-bold text-white shadow";
+            document.getElementById('mode-p2-ai').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('mode-p2-pad').className = "p2-mode-btn bg-emerald-900/70 border border-emerald-600 rounded-lg py-2 px-2 text-xs font-bold text-emerald-200";
+            document.getElementById('online-panel').classList.remove('hidden');
+            document.getElementById('online-chat-panel').classList.remove('hidden');
+        });
+
+        // スタートボタン・ヘッダー操作ボタン
+        document.getElementById('start-pc-level').addEventListener('change', (e) => {
+            pcLevel = parseInt(e.target.value, 10);
+        });
+        document.getElementById('pc-level-select').addEventListener('change', (e) => {
+            pcLevel = parseInt(e.target.value, 10);
+            speakOsaka(`強さレベル${pcLevel}に変更したで！`);
+        });
+
+        document.getElementById('btn-start-game').addEventListener('click', () => {
+            initAudio();
+            carriedOverScore = 0;
+            pcLevel = parseInt(document.getElementById('start-pc-level').value, 10);
+            document.getElementById('start-overlay').classList.add('hidden');
+            initGame();
+            speakOsaka("勝負開始や！負けへんで〜！", true);
+        });
+
+        document.getElementById('btn-mute').addEventListener('click', () => {
+            isMuted = !isMuted;
+            document.getElementById('btn-mute').textContent = isMuted ? "🔇 OFF" : "🔊 ON";
+            if (isMuted && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+        });
+
+        document.getElementById('btn-pause').addEventListener('click', () => {
+            if (isGameOver) return;
+            isGamePaused = !isGamePaused;
+            document.getElementById('pause-overlay').classList.toggle('hidden', !isGamePaused);
+            document.getElementById('btn-pause').textContent = isGamePaused ? "▶ 再開" : "⏸️ ポーズ";
+        });
+
+        document.getElementById('btn-resume').addEventListener('click', () => {
+            isGamePaused = false;
+            document.getElementById('pause-overlay').classList.add('hidden');
+            document.getElementById('btn-pause').textContent = "⏸️ ポーズ";
+        });
+
+        document.getElementById('btn-reset').addEventListener('click', () => {
+            initAudio();
+            carriedOverScore = 0;
+            isGamePaused = false;
+            clearInterval(timerInterval);
+            clearTimeout(pcAiTimeoutId);
+            if (stalemateTimerId) clearInterval(stalemateTimerId);
+            if (stalemateTimerIdP2) clearInterval(stalemateTimerIdP2);
+            document.getElementById('pause-overlay').classList.add('hidden');
+            document.getElementById('result-overlay').classList.add('hidden');
+            document.getElementById('start-overlay').classList.remove('hidden');
+        });
+
+        document.getElementById('btn-result-continue').addEventListener('click', () => {
+            document.getElementById('result-overlay').classList.add('hidden');
+            initGame();
+        });
+
+        document.getElementById('btn-result-menu').addEventListener('click', () => {
+            carriedOverScore = 0;
+            document.getElementById('result-overlay').classList.add('hidden');
+            document.getElementById('start-overlay').classList.remove('hidden');
+        });
+
+        // ゲームパッド仮想指カーソル制御（0.7倍速・指先芯ロック版）
+        let prevPadBtn0 = false;
+        let prevPadBtn1 = false;
+        function updateGamepads() {
+            const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+            if (!isGameOver && !isGamePaused) {
+                if (p1Mode === 'gamepad' && pads[0]) {
+                    const pad = pads[0];
+                    const col = document.getElementById('player-field-column');
+                    const ptr = document.getElementById('virtual-pointer-p1');
+                    if (col && ptr) {
+                        ptr.classList.remove('hidden');
+                        const axX = Math.abs(pad.axes[0]) > 0.15 ? pad.axes[0] : 0;
+                        const axY = Math.abs(pad.axes[1]) > 0.15 ? pad.axes[1] : 0;
+                        ptrX1 = Math.max(10, Math.min(col.clientWidth - 30, ptrX1 + axX * 6.5));
+                        ptrY1 = Math.max(10, Math.min(col.clientHeight - 30, ptrY1 + axY * 6.5));
+                        ptr.style.left = `${ptrX1}px`;
+                        ptr.style.top = `${ptrY1}px`;
+
+                        const pressed = pad.buttons[0]?.pressed || pad.buttons[1]?.pressed;
+                        ptr.classList.toggle('clicking', !!pressed);
+                        if (pressed && !prevPadBtn0) {
+                            const rect = col.getBoundingClientRect();
+                            const targetEl = document.elementFromPoint(rect.left + ptrX1 + 8, rect.top + ptrY1 + 4);
+                            if (targetEl) {
+                                const tileEl = targetEl.closest('.tile');
+                                if (tileEl) {
+                                    const id = parseInt(tileEl.getAttribute('data-id'), 10);
+                                    const t = playerTiles.find(x => x.id === id);
+                                    if (t) handleTileClick(t);
+                                } else if (targetEl.closest('button')) {
+                                    targetEl.closest('button').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                                }
+                            }
+                        }
+                        prevPadBtn0 = !!pressed;
+                    }
+                }
+                if (p2Mode === 'gamepad' && pads[1]) {
+                    const pad = pads[1];
+                    const col = document.getElementById('pc-field-column');
+                    const ptr = document.getElementById('virtual-pointer-p2');
+                    if (col && ptr) {
+                        ptr.classList.remove('hidden');
+                        const axX = Math.abs(pad.axes[0]) > 0.15 ? pad.axes[0] : 0;
+                        const axY = Math.abs(pad.axes[1]) > 0.15 ? pad.axes[1] : 0;
+                        ptrX2 = Math.max(10, Math.min(col.clientWidth - 30, ptrX2 + axX * 6.5));
+                        ptrY2 = Math.max(10, Math.min(col.clientHeight - 30, ptrY2 + axY * 6.5));
+                        ptr.style.left = `${ptrX2}px`;
+                        ptr.style.top = `${ptrY2}px`;
+
+                        const pressed = pad.buttons[0]?.pressed || pad.buttons[1]?.pressed;
+                        ptr.classList.toggle('clicking', !!pressed);
+                        if (pressed && !prevPadBtn1) {
+                            const rect = col.getBoundingClientRect();
+                            const targetEl = document.elementFromPoint(rect.left + ptrX2 + 8, rect.top + ptrY2 + 4);
+                            if (targetEl) {
+                                const tileEl = targetEl.closest('.tile');
+                                if (tileEl) {
+                                    const id = parseInt(tileEl.getAttribute('data-id'), 10);
+                                    const t = pcTiles.find(x => x.id === id);
+                                    if (t) handleTileClickP2(t);
+                                } else if (targetEl.closest('button')) {
+                                    targetEl.closest('button').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                                }
+                            }
+                        }
+                        prevPadBtn1 = !!pressed;
+                    }
+                }
+            }
+            padLoopId = requestAnimationFrame(updateGamepads);
+        }
+
+        window.onresize = resizeBoards;
+        window.onload = () => {
+            initGame();
+            setTimeout(resizeBoards, 120);
+            updateGamepads();
+        };
+    </script>
+</body>
+</html>

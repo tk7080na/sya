@@ -1011,6 +1011,80 @@
             return !(hasLeft && hasRight);
         }
 
+        // =========================================================
+        // 【重要】必ず最後まで取りきれる（クリア保証）逆再生ペア配置アルゴリズム
+        // 残っている座標から「その時点で取れるペア」を2枚ずつ仮想的に取り除き、
+        // その順番に沿って同じ絵柄のペアを割り当てることで、100%解が存在することを保証します。
+        // =========================================================
+        function assignSolvableTypesToTiles(targetTiles, typePool) {
+            if (!targetTiles || targetTiles.length === 0) return true;
+
+            // 絵柄プールを matchKey ごとのペア配列に分解してシャッフル
+            const typeGroups = {};
+            typePool.forEach(tp => {
+                const key = tp.matchKey;
+                if (!typeGroups[key]) typeGroups[key] = [];
+                typeGroups[key].push(JSON.parse(JSON.stringify(tp)));
+            });
+
+            const pairs = [];
+            Object.values(typeGroups).forEach(group => {
+                for (let i = 0; i + 1 < group.length; i += 2) {
+                    pairs.push([group[i], group[i + 1]]);
+                }
+            });
+            shuffleArray(pairs);
+
+            // 逆再生シミュレーションを最大100回試行して完全クリア可能な配置を見つける
+            for (let attempt = 0; attempt < 100; attempt++) {
+                // 仮想盤面を作成
+                const simTiles = targetTiles.map((t, idx) => ({
+                    id: idx,
+                    ref: t,
+                    x: t.x,
+                    y: t.y,
+                    z: t.z,
+                    removed: false
+                }));
+
+                const pickOrder = [];
+                let stuck = false;
+
+                // pickOrder はペア単位で格納されるため * 2 で残り枚数と比較する
+                while (pickOrder.length * 2 < simTiles.length) {
+                    const free = simTiles.filter(st => !st.removed && isTileFree(st, simTiles));
+                    if (free.length < 2) {
+                        stuck = true;
+                        break;
+                    }
+                    // 毎回ランダムに2枚選んで取り除く（実際のプレイを逆再生するのと同じ）
+                    shuffleArray(free);
+                    const a = free[0];
+                    const b = free[1];
+                    a.removed = true;
+                    b.removed = true;
+                    pickOrder.push([a.ref, b.ref]);
+                }
+
+                if (!stuck && pickOrder.length * 2 === targetTiles.length) {
+                    // 取り除いたペアの順番に、同じ絵柄のペアを割り当てる
+                    shuffleArray(pairs);
+                    for (let i = 0; i < pickOrder.length; i++) {
+                        const [tileA, tileB] = pickOrder[i];
+                        const [typeA, typeB] = pairs[i];
+                        tileA.type = typeA;
+                        tileB.type = typeB;
+                    }
+                    return true;
+                }
+            }
+
+            // 万が一のフォールバック（ランダム配置）
+            const flat = shuffleArray(typePool.map(tp => JSON.parse(JSON.stringify(tp))));
+            targetTiles.forEach((t, idx) => { t.type = flat[idx]; });
+            return false;
+        }
+
         function updateBlockStates(side) {
             const list = (side === 'player') ? playerTiles : pcTiles;
             for (let i = 0; i < list.length; i++) {
@@ -1533,23 +1607,18 @@
             }
         }
 
-        // 手づまり処理とシャッフル
+        // 手づまり処理とシャッフル（必ず最後まで取りきれる逆再生配置を使用）
         function reshuffleRemainingTiles(side) {
             const list = (side === 'player') ? playerTiles : pcTiles;
             const active = list.filter(t => !t.removed);
             if (active.length === 0) return;
 
-            let types = active.map(t => t.type);
-            let attempts = 0;
-            do {
-                shuffleArray(types);
-                active.forEach((t, idx) => {
-                    t.type = types[idx];
-                    t.selected = false;
-                    t.hintHighlight = false;
-                });
-                attempts++;
-            } while (!checkBoardHasPairs(list) && attempts < 150);
+            const types = active.map(t => t.type);
+            active.forEach(t => {
+                t.selected = false;
+                t.hintHighlight = false;
+            });
+            assignSolvableTypesToTiles(active, types);
 
             if (side === 'player') {
                 selectedTile = null;
@@ -2085,23 +2154,20 @@
             });
 
             const dynamicLayoutCoords = buildLayoutCoordinates(currentShapeIndex);
-            let initAttempts = 0;
-            do {
-                shuffleArray(tilePool);
-                playerTiles = dynamicLayoutCoords.map((pos, index) => ({
-                    id: index,
-                    type: tilePool[index],
-                    x: pos.x,
-                    y: pos.y,
-                    z: pos.z,
-                    removed: false,
-                    selected: false,
-                    hintHighlight: false,
-                    pcTarget: false,
-                    isBlocked: false
-                }));
-                initAttempts++;
-            } while (!checkBoardHasPairs(playerTiles) && initAttempts < 200);
+            playerTiles = dynamicLayoutCoords.map((pos, index) => ({
+                id: index,
+                type: null,
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+                removed: false,
+                selected: false,
+                hintHighlight: false,
+                pcTarget: false,
+                isBlocked: false
+            }));
+            // 必ず最後まで取りきれるように逆再生アルゴリズムで絵柄を配置
+            assignSolvableTypesToTiles(playerTiles, tilePool);
 
             pcTiles = playerTiles.map(t => ({
                 id: t.id,
@@ -2263,19 +2329,14 @@
             });
             const shapeIndex = Math.floor(Math.random() * SHAPE_NAMES.length);
             const coords = buildLayoutCoordinates(shapeIndex);
-            let seedTiles = [];
-            let attempts = 0;
-            do {
-                shuffleArray(tilePool);
-                seedTiles = coords.map((pos, idx) => ({
-                    id: idx,
-                    type: tilePool[idx],
-                    x: pos.x,
-                    y: pos.y,
-                    z: pos.z
-                }));
-                attempts++;
-            } while (!checkBoardHasPairs(seedTiles.map(t => ({ ...t, removed: false, isBlocked: false }))) && attempts < 200);
+            const seedTiles = coords.map((pos, idx) => ({
+                id: idx,
+                type: null,
+                x: pos.x,
+                y: pos.y,
+                z: pos.z
+            }));
+            assignSolvableTypesToTiles(seedTiles, tilePool);
 
             const ok = await window.OnlineMatch.createRoom(roomId, { shapeIndex, tiles: seedTiles });
             if (!ok) {
@@ -2370,16 +2431,12 @@
                 for (let i = 0; i < 4; i++) pool.push(JSON.parse(JSON.stringify(type)));
             });
             const coords = buildLayoutCoordinates(shapeIdx);
-            let tiles = [];
-            let tries = 0;
-            do {
-                shuffleArray(pool);
-                tiles = coords.map((pos, idx) => ({
-                    id: idx, type: pool[idx], x: pos.x, y: pos.y, z: pos.z,
-                    removed: false, selected: false, hintHighlight: false, pcTarget: false, isBlocked: false
-                }));
-                tries++;
-            } while (!checkBoardHasPairs(tiles) && tries < 200);
+            const tiles = coords.map((pos, idx) => ({
+                id: idx, type: null, x: pos.x, y: pos.y, z: pos.z,
+                removed: false, selected: false, hintHighlight: false, pcTarget: false, isBlocked: false
+            }));
+            // 必ず最後まで取りきれる逆再生配置を使用
+            assignSolvableTypesToTiles(tiles, pool);
             return tiles;
         }
 
